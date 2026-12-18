@@ -1,11 +1,29 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
-import { Check, Copy, FileAudio, FileText, FolderOpen, Save, Sliders, Sparkles } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  FileAudio,
+  FileText,
+  FolderOpen,
+  RotateCcw,
+  Save,
+  Sliders,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { SAMPLE_TRANSCRIPT } from '../data/seedProjects';
 import { localFileRegistry } from '../services/localFileRegistry';
 import type { ClipCaptionBundle, ProjectData, ViralClip } from '../types/studio';
 import { validateBrowserMediaSize } from '../utils/audioExtractor';
 import type { ProgressUpdate } from '../utils/processProgress';
 import { parseSrt } from '../utils/timecode';
+import {
+  buildCheckpointKey,
+  clearTranscriptionCheckpoint,
+  findLatestProjectCheckpoint,
+  formatCheckpointSummary,
+  loadTranscriptionCheckpoint,
+} from '../utils/transcriptionCheckpoint';
 import { ProcessProgressBar } from './ProcessProgressBar';
 
 interface ViralAnalysisTabProps {
@@ -31,6 +49,8 @@ interface ViralAnalysisTabProps {
       file?: File;
       diskPath?: string;
       sourceVideoId?: string;
+      fresh?: boolean;
+      checkpointKey?: string;
     },
     onTranscriptReady: (transcript: string) => void
   ) => Promise<void>;
@@ -84,6 +104,7 @@ export function ViralAnalysisTab({
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [fileHandleVersion, setFileHandleVersion] = useState(0);
+  const [checkpointVersion, setCheckpointVersion] = useState(0);
 
   const effectiveSource =
     project.sources.find((s) => s.id === selectedSourceId) ??
@@ -99,11 +120,37 @@ export function ViralAnalysisTab({
     setDiskPath(effectiveSource?.localDiskPath ?? '');
   }, [effectiveSource?.id, effectiveSource?.localDiskPath]);
 
+  useEffect(() => {
+    setCheckpointVersion((v) => v + 1);
+  }, [isTranscribingLocal, isAnalyzing, project.id]);
+
   const browserOversizeWarning = activeLocalFile
     ? validateBrowserMediaSize(activeLocalFile.size, activeLocalFile.name)
     : null;
   const cleanDiskPath = diskPath.trim();
   const canTranscribeLocal = Boolean(cleanDiskPath || (activeLocalFile && !browserOversizeWarning));
+
+  const activeCheckpointKey = buildCheckpointKey({
+    projectId: project.id,
+    sourceVideoId: effectiveSource?.id,
+    diskPath: cleanDiskPath,
+    file: activeLocalFile
+      ? {
+          name: activeLocalFile.name,
+          size: activeLocalFile.size,
+          lastModified: activeLocalFile.lastModified,
+        }
+      : undefined,
+  });
+
+  const savedCheckpoint =
+    checkpointVersion >= 0
+      ? loadTranscriptionCheckpoint(activeCheckpointKey) ??
+        findLatestProjectCheckpoint(project.id)
+      : null;
+  const checkpointSummary = savedCheckpoint
+    ? formatCheckpointSummary(savedCheckpoint)
+    : null;
 
   useEffect(() => {
     setTranscript(project.transcript || '');
@@ -206,6 +253,48 @@ export function ViralAnalysisTab({
         setTranscript(generatedTranscript);
       }
     );
+  };
+
+  const handleResumeCheckpoint = () => {
+    if (!savedCheckpoint) return;
+    const resumedDiskPath = cleanDiskPath || savedCheckpoint.diskPath || '';
+    const resumedSourceId = effectiveSource?.id || savedCheckpoint.sourceVideoId;
+    if (
+      !savedCheckpoint.transcriptComplete &&
+      !resumedDiskPath &&
+      !resumedSourceId &&
+      !activeLocalFile
+    ) {
+      setFormError(
+        `Attach "${savedCheckpoint.sourceLabel}" above to resume transcription from chunk ${(checkpointSummary?.completedCount ?? 0) + 1}.`
+      );
+      return;
+    }
+    if (!resumedDiskPath && activeLocalFile && browserOversizeWarning) {
+      setFormError(browserOversizeWarning);
+      return;
+    }
+    if (resumedDiskPath && !cleanDiskPath) {
+      setDiskPath(resumedDiskPath);
+    }
+    setFormError(null);
+    void onAnalyzeLocalVideo(
+      {
+        file: activeLocalFile,
+        diskPath: resumedDiskPath || undefined,
+        sourceVideoId: resumedSourceId,
+        checkpointKey: savedCheckpoint.key,
+      },
+      (generatedTranscript) => {
+        setTranscript(generatedTranscript);
+      }
+    );
+  };
+
+  const handleDiscardCheckpoint = () => {
+    if (!savedCheckpoint) return;
+    clearTranscriptionCheckpoint(savedCheckpoint.key);
+    setCheckpointVersion((v) => v + 1);
   };
 
   const buildBundle = (): ClipCaptionBundle => ({
@@ -323,7 +412,7 @@ export function ViralAnalysisTab({
                     {cleanDiskPath}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>Extracts 16 kHz mono WAV in 3-minute chunks</span>
+                  <span>Extracts 16 kHz mono audio in 5-minute chunks</span>
                 </>
               ) : activeLocalFile ? (
                 browserOversizeWarning ? (
@@ -344,7 +433,7 @@ export function ViralAnalysisTab({
                       {Math.max(0.1, Math.round((activeLocalFile.size / (1024 * 1024)) * 10) / 10)} MB
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>Extracts 16 kHz mono WAV in 3-minute chunks</span>
+                    <span>Extracts 16 kHz mono audio in 5-minute chunks</span>
                   </>
                 )
               ) : (
@@ -391,10 +480,64 @@ export function ViralAnalysisTab({
             />
           </div>
 
+          {savedCheckpoint && checkpointSummary && !isTranscribingLocal && !isAnalyzing ? (
+            <div
+              data-testid="resume-checkpoint-banner"
+              className="rounded-md border border-amber-500/40 bg-amber-950/20 px-4 py-3 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-semibold text-amber-300">
+                    {checkpointSummary.headline}
+                  </div>
+                  <p className="text-xs text-zinc-300 break-words">
+                    {checkpointSummary.detail}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleDiscardCheckpoint}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 whitespace-nowrap"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Discard</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResumeCheckpoint}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 whitespace-nowrap"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Resume from Failure</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  className="h-full bg-amber-500 transition-all duration-300"
+                  style={{ width: `${checkpointSummary.percent}%` }}
+                />
+              </div>
+            </div>
+          ) : null}
+
           {(formError || transcribeLocalError || analyzeError) ? (
-            <p className="text-xs text-red-400" role="alert">
-              {formError || transcribeLocalError || analyzeError}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-400" role="alert">
+              <span>{formError || transcribeLocalError || analyzeError}</span>
+              {analyzeError && transcript.trim() && !isAnalyzing && !savedCheckpoint ? (
+                <button
+                  type="button"
+                  onClick={handleAnalyzeClick}
+                  className="inline-flex items-center gap-1 rounded border border-red-500/40 bg-red-950/30 px-2.5 py-1 text-[11px] font-medium text-red-200 hover:bg-red-950/60"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Retry Analysis</span>
+                </button>
+              ) : null}
+            </div>
           ) : null}
 
           {(isTranscribingLocal || isAnalyzing) ? (
@@ -529,22 +672,33 @@ export function ViralAnalysisTab({
                         {isSelected ? 'Editing Captions' : 'Load in Editor'}
                       </button>
 
-                      <button
-                        type="button"
-                        disabled={isGeneratingCaptions}
-                        onClick={() => {
-                          setSelectedClipId(clip.id);
-                          void onGenerateAndOpenStudio(clip, true);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50 whitespace-nowrap shrink-0"
-                      >
-                        <FileText className="h-3.5 w-3.5" />
-                        <span>
-                          {isGeneratingCaptions && selectedClipId === clip.id
-                            ? 'Generating SRT...'
-                            : 'Generate SRT & Open in Studio'}
-                        </span>
-                      </button>
+                      {(() => {
+                        const existingBundle = project.captionsByClip[clip.id];
+                        return (
+                          <button
+                            type="button"
+                            disabled={isGeneratingCaptions}
+                            onClick={() => {
+                              setSelectedClipId(clip.id);
+                              if (existingBundle) {
+                                onOpenInStudio(existingBundle, clip);
+                              } else {
+                                void onGenerateAndOpenStudio(clip, true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            <span>
+                              {isGeneratingCaptions && selectedClipId === clip.id
+                                ? 'Generating SRT...'
+                                : existingBundle
+                                  ? 'Open in Studio (Saved)'
+                                  : 'Generate SRT & Open in Studio'}
+                            </span>
+                          </button>
+                        );
+                      })()}
                     </div>
                   </article>
                 );

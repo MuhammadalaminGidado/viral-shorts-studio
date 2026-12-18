@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AssetLibraryTab } from './components/AssetLibraryTab';
 import { NewProjectModal } from './components/NewProjectModal';
 import { OutputClipsTab } from './components/OutputClipsTab';
@@ -10,6 +10,7 @@ import { SourceDownloadTab } from './components/SourceDownloadTab';
 import { TopBar } from './components/TopBar';
 import { ViralAnalysisTab } from './components/ViralAnalysisTab';
 import type { ProgressUpdate } from './utils/processProgress';
+import { sliceTranscriptForRange } from './utils/transcriptContext';
 import {
   useAnalyzeViralClips,
   useCreateProject,
@@ -143,6 +144,29 @@ function StudioWorkspace() {
     setActiveTab('source');
   };
 
+  const saveConfigTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (saveConfigTimerRef.current !== null) {
+        window.clearTimeout(saveConfigTimerRef.current);
+      }
+    };
+  }, [activeProject?.id]);
+
+  const scheduleSaveRenderConfig = useCallback(
+    (projectIdToSave: string, nextConfig: RenderConfig) => {
+      if (saveConfigTimerRef.current !== null) {
+        window.clearTimeout(saveConfigTimerRef.current);
+      }
+      saveConfigTimerRef.current = window.setTimeout(() => {
+        saveConfigTimerRef.current = null;
+        void studioApi.saveRenderConfig(projectIdToSave, nextConfig, runnerConfig);
+      }, 450);
+    },
+    [runnerConfig]
+  );
+
   const handleSendSourceToStudio = (video: SourceVideo) => {
     if (!activeProject) return;
     const base = studioDraftConfig ?? activeProject.savedRenderConfig;
@@ -152,7 +176,7 @@ function StudioWorkspace() {
       sourcePath: video.relativePath,
     };
     setStudioDraftConfig(updated);
-    void studioApi.saveRenderConfig(activeProject.id, updated, runnerConfig);
+    scheduleSaveRenderConfig(activeProject.id, updated);
     setActiveTab('studio');
   };
 
@@ -161,8 +185,11 @@ function StudioWorkspace() {
     openStudioAfter: boolean
   ) => {
     if (!activeProject) return;
+    const slicedTranscript = activeProject.transcript
+      ? sliceTranscriptForRange(activeProject.transcript, clip.range, 20, 2400)
+      : '';
     const transcriptContext =
-      clip.transcriptExcerpt || activeProject.transcript || clip.hookMechanism;
+      clip.transcriptExcerpt?.trim() || slicedTranscript || clip.hookMechanism;
 
     const generated = await generateCaptionsMutation.mutateAsync({
       clipRange: clip.range,
@@ -206,7 +233,7 @@ function StudioWorkspace() {
       hashtags: bundle.hashtags,
     };
     setStudioDraftConfig(nextConfig);
-    void studioApi.saveRenderConfig(activeProject.id, nextConfig, runnerConfig);
+    scheduleSaveRenderConfig(activeProject.id, nextConfig);
     setActiveTab('studio');
   };
 
@@ -226,20 +253,28 @@ function StudioWorkspace() {
   };
 
   const handleAnalyzeLocalVideo = async (
-    opts: { file?: File; diskPath?: string; sourceVideoId?: string },
+    opts: {
+      file?: File;
+      diskPath?: string;
+      sourceVideoId?: string;
+      fresh?: boolean;
+      checkpointKey?: string;
+    },
     onTranscriptReady: (transcript: string) => void
   ) => {
     if (!activeProject) return;
     setLocalAnalysisProgress(
       opts.diskPath || opts.sourceVideoId
-        ? { progress: 8, stage: '1. Starting server ffmpeg audio extraction...' }
-        : { progress: 8, stage: '1. Extracting compact 16 kHz audio track...' }
+        ? { progress: 8, stage: '1. Preparing server ffmpeg audio extraction & checkpoint...' }
+        : { progress: 8, stage: '1. Checking checkpoint & compact 16 kHz audio...' }
     );
     try {
       await transcribeLocalMutation.mutateAsync({
         file: opts.file,
         diskPath: opts.diskPath,
         sourceVideoId: opts.sourceVideoId,
+        fresh: opts.fresh,
+        checkpointKey: opts.checkpointKey,
         youtubeUrl: activeProject.youtubeUrl,
         projectTitle: activeProject.title,
         onProgress: (update) => setLocalAnalysisProgress(update),
@@ -620,11 +655,7 @@ function StudioWorkspace() {
                   }
                   onChangeConfig={(next) => {
                     setStudioDraftConfig(next);
-                    void studioApi.saveRenderConfig(
-                      activeProject.id,
-                      next,
-                      runnerConfig
-                    );
+                    scheduleSaveRenderConfig(activeProject.id, next);
                   }}
                   onRenderShort={(cfg) => void handleRenderShort(cfg)}
                   onViewOutputs={() => setActiveTab('outputs')}

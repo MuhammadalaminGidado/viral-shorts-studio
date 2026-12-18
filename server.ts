@@ -16,13 +16,30 @@ import {
   withGeminiModelRetry,
 } from './src/utils/geminiRetry';
 import { computeChunkedTranscriptionProgress } from './src/utils/processProgress';
+import { runWithConcurrency } from './src/utils/asyncPool';
+import {
+  compactTranscriptForAnalysis,
+  sliceTranscriptForRange,
+} from './src/utils/transcriptContext';
+import {
+  buildDiskFingerprint,
+  clearServerDiskCheckpoint,
+  loadServerDiskCheckpoint,
+  saveServerDiskCheckpoint,
+  type ServerDiskCheckpoint,
+} from './src/utils/serverCheckpoint';
+import {
+  buildTranscriptFromChunks,
+  computeRemainingChunkIndices,
+} from './src/utils/transcriptionCheckpoint';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const DISK_CHUNK_SECONDS = 180;
+const DISK_CHUNK_SECONDS = 300;
+const TRANSCRIPTION_CONCURRENCY = 3;
 
 function formatOffsetTag(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
@@ -104,7 +121,7 @@ Rules:
   const mediaType = params.mimeType.startsWith('video/') ? 'video' : 'audio';
   const models =
     mediaType === 'audio'
-      ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.5-transcribe']
+      ? ['gemini-3.5-transcribe', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']
       : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
 
   const { result: interaction } = await withGeminiModelRetry({
@@ -174,7 +191,7 @@ async function startServer() {
         projectTitle?: string;
       };
 
-      const cleanTranscript = (transcript ?? '').trim();
+      const cleanTranscript = compactTranscriptForAnalysis(transcript ?? '');
       const cleanUrl = (youtubeUrl ?? '').trim();
 
       if (!cleanTranscript && !cleanUrl) {
@@ -314,11 +331,18 @@ Generate:
 3. description: Concise 1-2 sentence YouTube Shorts description summarizing the takeaway without spoilers.
 4. hashtags: Array of 5 to 8 relevant hashtags, ALWAYS including "#Shorts".`;
 
+      const compactContext = sliceTranscriptForRange(
+        transcriptContext,
+        clipRange,
+        25,
+        3000
+      );
+
       const inputPrompt = [
         `Clip Range: ${clipRange}`,
         clipTitle ? `Clip Topic: ${clipTitle}` : '',
         hookCaption ? `Opening Still Hook: ${hookCaption}` : '',
-        `Transcript Excerpt / Context:\n${transcriptContext}`,
+        `Transcript Excerpt / Context:\n${compactContext}`,
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -430,7 +454,7 @@ Generate:
 
   // 4. Local Disk Path -> ffmpeg Chunked Audio Extraction + SSE Transcription
   app.post('/api/ai/transcribe-disk', async (req, res) => {
-    const { diskPath } = req.body as { diskPath?: string };
+    const { diskPath, fresh } = req.body as { diskPath?: string; fresh?: boolean };
 
     const pathCheck = resolveConfinedLocalMediaPath(diskPath ?? '', {
       homeDir: os.homedir(),
@@ -444,6 +468,8 @@ Generate:
     }
 
     let realPath: string;
+    let fileSizeBytes = 0;
+    let fileMtimeMs = 0;
     try {
       const stat = fs.statSync(pathCheck.resolvedPath);
       if (!stat.isFile()) {
@@ -452,6 +478,8 @@ Generate:
         });
         return;
       }
+      fileSizeBytes = stat.size;
+      fileMtimeMs = stat.mtimeMs;
       realPath = fs.realpathSync(pathCheck.resolvedPath);
       if (!isPathInsideRoots(realPath, pathCheck.allowedRoots)) {
         res.status(403).json({
@@ -512,39 +540,117 @@ Generate:
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vss-audio-'));
     const filename = path.basename(realPath);
+    const fingerprint = buildDiskFingerprint({
+      realPath,
+      sizeBytes: fileSizeBytes,
+      mtimeMs: fileMtimeMs,
+      chunkDurationSeconds: DISK_CHUNK_SECONDS,
+    });
+
+    if (fresh) {
+      clearServerDiskCheckpoint(fingerprint);
+    }
 
     try {
+      const existingCheckpoint = fresh ? null : loadServerDiskCheckpoint(fingerprint);
+      if (
+        existingCheckpoint &&
+        existingCheckpoint.totalChunks > 0 &&
+        computeRemainingChunkIndices(
+          existingCheckpoint.totalChunks,
+          existingCheckpoint.completedChunks
+        ).length === 0
+      ) {
+        const cachedTranscript = buildTranscriptFromChunks(
+          existingCheckpoint.completedChunks,
+          existingCheckpoint.totalChunks
+        );
+        if (cachedTranscript) {
+          sendEvent('progress', {
+            stage: 'transcribing',
+            progress: computeChunkedTranscriptionProgress({ phase: 'analyzing' }),
+            message: `Restored complete transcript (${existingCheckpoint.totalChunks} chunks) from checkpoint.`,
+          });
+          sendEvent('complete', {
+            transcript: cachedTranscript,
+            totalChunks: existingCheckpoint.totalChunks,
+            progress: computeChunkedTranscriptionProgress({ phase: 'analyzing' }),
+          });
+          clearServerDiskCheckpoint(fingerprint);
+          return;
+        }
+      }
+
       sendEvent('progress', {
         stage: 'extracting',
         progress: computeChunkedTranscriptionProgress({ phase: 'extracting' }),
-        message: `Extracting 16 kHz mono audio chunks from "${filename}" with ffmpeg...`,
+        message: `Extracting compact 16 kHz audio chunks from "${filename}" with ffmpeg...`,
       });
 
-      const segmentPattern = path.join(tmpDir, 'chunk_%04d.wav');
+      let chunkMimeType: 'audio/mp3' | 'audio/wav' = 'audio/mp3';
+      const mp3Pattern = path.join(tmpDir, 'chunk_%04d.mp3');
+      const wavPattern = path.join(tmpDir, 'chunk_%04d.wav');
       try {
-        await execFileAsync(
-          'ffmpeg',
-          [
-            '-y',
-            '-i',
-            realPath,
-            '-vn',
-            '-ac',
-            '1',
-            '-ar',
-            '16000',
-            '-f',
-            'segment',
-            '-segment_time',
-            String(DISK_CHUNK_SECONDS),
-            '-reset_timestamps',
-            '1',
-            '-c:a',
-            'pcm_s16le',
-            segmentPattern,
-          ],
-          { maxBuffer: 10 * 1024 * 1024 }
-        );
+        try {
+          await execFileAsync(
+            'ffmpeg',
+            [
+              '-y',
+              '-i',
+              realPath,
+              '-vn',
+              '-ac',
+              '1',
+              '-ar',
+              '16000',
+              '-f',
+              'segment',
+              '-segment_time',
+              String(DISK_CHUNK_SECONDS),
+              '-reset_timestamps',
+              '1',
+              '-c:a',
+              'libmp3lame',
+              '-b:a',
+              '24k',
+              mp3Pattern,
+            ],
+            { maxBuffer: 10 * 1024 * 1024 }
+          );
+        } catch (mp3Err) {
+          const mp3Stderr = (mp3Err as { stderr?: string })?.stderr ?? '';
+          if (mp3Stderr.includes('does not contain any stream')) {
+            throw mp3Err;
+          }
+          // Fallback to uncompressed PCM WAV if libmp3lame is unavailable on host
+          for (const stale of fs.readdirSync(tmpDir)) {
+            fs.rmSync(path.join(tmpDir, stale), { force: true });
+          }
+          chunkMimeType = 'audio/wav';
+          await execFileAsync(
+            'ffmpeg',
+            [
+              '-y',
+              '-i',
+              realPath,
+              '-vn',
+              '-ac',
+              '1',
+              '-ar',
+              '16000',
+              '-f',
+              'segment',
+              '-segment_time',
+              String(DISK_CHUNK_SECONDS),
+              '-reset_timestamps',
+              '1',
+              '-c:a',
+              'pcm_s16le',
+              wavPattern,
+            ],
+            { maxBuffer: 10 * 1024 * 1024 }
+          );
+        }
       } catch (ffmpegErr) {
         const stderr = (ffmpegErr as { stderr?: string })?.stderr ?? '';
         if (stderr.includes('does not contain any stream')) {
@@ -557,79 +663,157 @@ Generate:
 
       if (clientClosed) return;
 
+      const ext = chunkMimeType === 'audio/mp3' ? '.mp3' : '.wav';
       const chunkFiles = fs
         .readdirSync(tmpDir)
-        .filter((f) => f.startsWith('chunk_') && f.endsWith('.wav'))
+        .filter((f) => f.startsWith('chunk_') && f.endsWith(ext))
         .sort();
 
       if (chunkFiles.length === 0) {
         throw new Error(`ffmpeg produced no audio segments for "${filename}".`);
       }
 
-      const transcriptParts: string[] = [];
       const totalChunks = chunkFiles.length;
-
-      for (let i = 0; i < totalChunks; i++) {
-        if (clientClosed) break;
-
-        const startSeconds = i * DISK_CHUNK_SECONDS;
-        const endSeconds = startSeconds + DISK_CHUNK_SECONDS;
-        const chunkProgress = computeChunkedTranscriptionProgress({
-          phase: 'transcribing',
-          chunkIndex: i,
-          totalChunks,
-        });
-        sendEvent('progress', {
-          stage: 'transcribing',
-          chunkIndex: i + 1,
-          totalChunks,
-          startSeconds,
-          progress: chunkProgress,
-          message: `Transcribing chunk ${i + 1}/${totalChunks} (${formatOffsetTag(startSeconds)}–${formatOffsetTag(endSeconds)}) with Gemini...`,
-        });
-
-        const wavPath = path.join(tmpDir, chunkFiles[i]);
-        const wavBase64 = fs.readFileSync(wavPath).toString('base64');
-
-        const segmentText = await transcribeMediaSegment({
-          ai,
-          audioAi,
-          mediaBase64: wavBase64,
-          mimeType: 'audio/wav',
-          offsetSeconds: startSeconds,
-          filename,
-          onRetry: (note) => {
-            sendEvent('progress', {
-              stage: 'transcribing',
-              chunkIndex: i + 1,
+      const serverCp: ServerDiskCheckpoint =
+        existingCheckpoint && existingCheckpoint.totalChunks === totalChunks
+          ? {
+              ...existingCheckpoint,
+              completedChunks: { ...existingCheckpoint.completedChunks },
+            }
+          : {
+              fingerprint,
+              realPath,
+              sizeBytes: fileSizeBytes,
+              mtimeMs: fileMtimeMs,
+              chunkDurationSeconds: DISK_CHUNK_SECONDS,
               totalChunks,
-              startSeconds,
-              progress: chunkProgress,
-              message: `Chunk ${i + 1}/${totalChunks}: ${note}`,
-            });
-          },
-        });
+              completedChunks: {},
+              updatedAt: new Date().toISOString(),
+            };
 
-        if (segmentText) {
-          transcriptParts.push(segmentText);
-          sendEvent('chunk', {
-            chunkIndex: i + 1,
-            totalChunks,
-            startSeconds,
-            progress: computeChunkedTranscriptionProgress({
-              phase: 'transcribing',
-              chunkIndex: i + 1,
-              totalChunks,
-            }),
-            text: segmentText,
-            transcriptSoFar: transcriptParts.join('\n'),
-          });
+      const transcriptParts = new Array<string>(totalChunks).fill('');
+      for (const [k, text] of Object.entries(serverCp.completedChunks)) {
+        const idx = Number.parseInt(k, 10);
+        if (!Number.isNaN(idx) && idx >= 0 && idx < totalChunks) {
+          transcriptParts[idx] = text;
         }
       }
 
+      const missingIndices = computeRemainingChunkIndices(
+        totalChunks,
+        serverCp.completedChunks
+      );
+      let completedCount = totalChunks - missingIndices.length;
+
+      if (completedCount > 0) {
+        sendEvent('chunk', {
+          chunkIndex: completedCount,
+          totalChunks,
+          startSeconds: 0,
+          progress: computeChunkedTranscriptionProgress({
+            phase: 'transcribing',
+            chunkIndex: completedCount,
+            totalChunks,
+          }),
+          text: '',
+          transcriptSoFar: transcriptParts.filter(Boolean).join('\n'),
+        });
+      }
+
+      sendEvent('progress', {
+        stage: 'transcribing',
+        chunkIndex: Math.min(totalChunks, completedCount + 1),
+        totalChunks,
+        startSeconds: 0,
+        progress: computeChunkedTranscriptionProgress({
+          phase: 'transcribing',
+          chunkIndex: completedCount,
+          totalChunks,
+        }),
+        message:
+          completedCount > 0
+            ? `Resuming from checkpoint (${completedCount}/${totalChunks} done, ${missingIndices.length} remaining)...`
+            : `Transcribing ${totalChunks} audio chunk${totalChunks === 1 ? '' : 's'} (${Math.min(TRANSCRIPTION_CONCURRENCY, totalChunks)}x parallel)...`,
+      });
+
+      await runWithConcurrency(
+        missingIndices,
+        TRANSCRIPTION_CONCURRENCY,
+        async (i) => {
+          if (clientClosed) return;
+
+          const startSeconds = i * DISK_CHUNK_SECONDS;
+          const chunkPath = path.join(tmpDir, chunkFiles[i]);
+          const mediaBase64 = fs.readFileSync(chunkPath).toString('base64');
+
+          const segmentText = await transcribeMediaSegment({
+            ai,
+            audioAi,
+            mediaBase64,
+            mimeType: chunkMimeType,
+            offsetSeconds: startSeconds,
+            filename,
+            onRetry: (note) => {
+              if (clientClosed) return;
+              sendEvent('progress', {
+                stage: 'transcribing',
+                chunkIndex: Math.min(totalChunks, completedCount + 1),
+                totalChunks,
+                startSeconds,
+                progress: computeChunkedTranscriptionProgress({
+                  phase: 'transcribing',
+                  chunkIndex: completedCount,
+                  totalChunks,
+                }),
+                message: `Chunk ${i + 1}/${totalChunks}: ${note}`,
+              });
+            },
+          });
+
+          if (clientClosed) return;
+
+          serverCp.completedChunks[i] = segmentText;
+          saveServerDiskCheckpoint(serverCp);
+
+          completedCount += 1;
+          if (segmentText) {
+            transcriptParts[i] = segmentText;
+          }
+
+          const progress = computeChunkedTranscriptionProgress({
+            phase: 'transcribing',
+            chunkIndex: completedCount,
+            totalChunks,
+          });
+          const transcriptSoFar = transcriptParts.filter(Boolean).join('\n');
+
+          if (segmentText) {
+            sendEvent('chunk', {
+              chunkIndex: completedCount,
+              rawChunkIndex: i,
+              totalChunks,
+              startSeconds,
+              progress,
+              text: segmentText,
+              transcriptSoFar,
+            });
+          } else {
+            sendEvent('progress', {
+              stage: 'transcribing',
+              chunkIndex: completedCount,
+              rawChunkIndex: i,
+              totalChunks,
+              startSeconds,
+              progress,
+              message: `Completed chunk ${completedCount}/${totalChunks}...`,
+            });
+          }
+        }
+      );
+
       if (clientClosed) return;
 
-      const fullTranscript = transcriptParts.join('\n').trim();
+      const fullTranscript = transcriptParts.filter(Boolean).join('\n').trim();
       if (!fullTranscript) {
         sendEvent('error', {
           error: `No spoken dialogue was detected in "${filename}".`,
@@ -640,6 +824,7 @@ Generate:
           totalChunks,
           progress: computeChunkedTranscriptionProgress({ phase: 'analyzing' }),
         });
+        clearServerDiskCheckpoint(fingerprint);
       }
     } catch (error) {
       const parsedErr = parseGeminiErrorInfo(error);

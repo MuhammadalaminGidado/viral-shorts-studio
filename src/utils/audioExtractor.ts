@@ -168,7 +168,7 @@ export async function extractMediaForTranscription(file: File): Promise<{
         channels.push(decoded.getChannelData(c));
       }
       const monoSamples = mixAndDownsampleToMono(channels, decoded.sampleRate, TARGET_SAMPLE_RATE);
-      const rawChunks = chunkAudioSamples(monoSamples, TARGET_SAMPLE_RATE, 180);
+      const rawChunks = chunkAudioSamples(monoSamples, TARGET_SAMPLE_RATE, 300);
 
       if (rawChunks.length > 0) {
         return {

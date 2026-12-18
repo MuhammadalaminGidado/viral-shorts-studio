@@ -20,6 +20,14 @@ import {
   computeChunkedTranscriptionProgress,
   type ProgressUpdate,
 } from '../utils/processProgress';
+import { runWithConcurrency } from '../utils/asyncPool';
+import {
+  buildTranscriptFromChunks,
+  computeRemainingChunkIndices,
+  createInitialCheckpoint,
+  loadTranscriptionCheckpoint,
+  saveTranscriptionCheckpoint,
+} from '../utils/transcriptionCheckpoint';
 import { localFileRegistry } from './localFileRegistry';
 import { mockLocalStore } from './mockLocalStore';
 
@@ -102,13 +110,6 @@ function uploadFormDataWithProgress<T>(
 
     xhr.send(formData);
   });
-}
-
-function formatOffsetLabel(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 export const studioApi = {
@@ -458,57 +459,128 @@ export const studioApi = {
   async transcribeLocalVideoFile(
     file: File,
     onProgress?: (update: ProgressUpdate) => void,
-    onTranscriptUpdate?: (partialTranscript: string) => void
+    onTranscriptUpdate?: (partialTranscript: string) => void,
+    options?: {
+      checkpointKey?: string;
+      projectId?: string;
+      sourceVideoId?: string;
+    }
   ): Promise<string> {
+    const existingCp = options?.checkpointKey
+      ? loadTranscriptionCheckpoint(options.checkpointKey)
+      : null;
+
+    if (existingCp?.transcriptComplete && existingCp.fullTranscript.trim()) {
+      onTranscriptUpdate?.(existingCp.fullTranscript.trim());
+      return existingCp.fullTranscript.trim();
+    }
+
     onProgress?.({
       progress: computeChunkedTranscriptionProgress({ phase: 'extracting' }),
       stage: '1. Extracting compact 16 kHz audio track...',
     });
     const extraction = await extractMediaForTranscription(file);
 
-    const parts: string[] = [];
     const total = extraction.chunks.length;
-    for (let i = 0; i < total; i++) {
-      const chunk = extraction.chunks[i];
-      onProgress?.({
-        progress: computeChunkedTranscriptionProgress({
-          phase: 'transcribing',
-          chunkIndex: i,
-          totalChunks: total,
-        }),
-        stage:
-          total > 1
-            ? `2. Transcribing audio chunk ${i + 1}/${total} with Gemini...`
-            : '2. Transcribing audio with Gemini...',
-      });
-      const { transcript } = await this.transcribeMediaChunk({
-        mediaBase64: chunk.base64,
-        mimeType: chunk.mimeType,
-        offsetSeconds: chunk.startSeconds,
-        filename: file.name,
-      });
-      if (transcript.trim()) {
-        parts.push(transcript.trim());
-        onTranscriptUpdate?.(parts.join('\n'));
+    const cp =
+      existingCp && existingCp.totalChunks === total
+        ? {
+            ...existingCp,
+            completedChunks: { ...existingCp.completedChunks },
+          }
+        : createInitialCheckpoint({
+            key: options?.checkpointKey ?? `browser:${file.name}`,
+            projectId: options?.projectId ?? 'default',
+            sourceLabel: file.name,
+            sourceVideoId: options?.sourceVideoId,
+            chunkDurationSeconds: 300,
+          });
+    cp.totalChunks = total;
+
+    const parts = new Array<string>(total).fill('');
+    for (const [k, text] of Object.entries(cp.completedChunks)) {
+      const idx = Number.parseInt(k, 10);
+      if (!Number.isNaN(idx) && idx >= 0 && idx < total) {
+        parts[idx] = text;
       }
-      onProgress?.({
-        progress: computeChunkedTranscriptionProgress({
-          phase: 'transcribing',
-          chunkIndex: i + 1,
-          totalChunks: total,
-        }),
-        stage:
-          total > 1
-            ? `2. Completed audio chunk ${i + 1}/${total}`
-            : '2. Audio transcription complete',
-      });
     }
 
-    const combined = parts.join('\n').trim();
+    const missingIndices = computeRemainingChunkIndices(total, cp.completedChunks);
+    const missingChunks = missingIndices.map((idx) => extraction.chunks[idx]);
+    let completedCount = total - missingChunks.length;
+
+    if (completedCount > 0) {
+      const partial = parts.filter(Boolean).join('\n');
+      if (partial) onTranscriptUpdate?.(partial);
+    }
+
+    onProgress?.({
+      progress: computeChunkedTranscriptionProgress({
+        phase: 'transcribing',
+        chunkIndex: completedCount,
+        totalChunks: total,
+      }),
+      stage:
+        completedCount > 0
+          ? `2. Resuming from checkpoint (${completedCount}/${total} done, ${missingChunks.length} left)...`
+          : total > 1
+            ? `2. Transcribing ${total} audio chunks (${Math.min(3, total)}x parallel)...`
+            : '2. Transcribing audio with Gemini...',
+    });
+
+    try {
+      await runWithConcurrency(missingChunks, 3, async (chunk) => {
+        const i = chunk.index;
+        const { transcript } = await this.transcribeMediaChunk({
+          mediaBase64: chunk.base64,
+          mimeType: chunk.mimeType,
+          offsetSeconds: chunk.startSeconds,
+          filename: file.name,
+        });
+        const cleanSeg = transcript.trim();
+        cp.completedChunks[i] = cleanSeg;
+        if (options?.checkpointKey) {
+          saveTranscriptionCheckpoint(cp);
+        }
+
+        completedCount += 1;
+        if (cleanSeg) {
+          parts[i] = cleanSeg;
+          onTranscriptUpdate?.(parts.filter(Boolean).join('\n'));
+        }
+        onProgress?.({
+          progress: computeChunkedTranscriptionProgress({
+            phase: 'transcribing',
+            chunkIndex: completedCount,
+            totalChunks: total,
+          }),
+          stage:
+            total > 1
+              ? `2. Completed audio chunk ${completedCount}/${total}`
+              : '2. Audio transcription complete',
+        });
+      });
+    } catch (err) {
+      if (options?.checkpointKey) {
+        cp.failedStage = 'transcribing';
+        cp.lastError = err instanceof Error ? err.message : 'Chunk transcription failed.';
+        saveTranscriptionCheckpoint(cp);
+      }
+      throw err;
+    }
+
+    const combined = parts.filter(Boolean).join('\n').trim();
     if (!combined) {
       throw new Error(
         `No spoken dialogue was detected in "${file.name}". Verify the audio track or paste a transcript manually.`
       );
+    }
+    if (options?.checkpointKey) {
+      cp.transcriptComplete = true;
+      cp.fullTranscript = combined;
+      cp.failedStage = undefined;
+      cp.lastError = undefined;
+      saveTranscriptionCheckpoint(cp);
     }
     return combined;
   },
@@ -516,8 +588,35 @@ export const studioApi = {
   async transcribeLocalDiskPath(
     diskPath: string,
     onProgress?: (update: ProgressUpdate) => void,
-    onTranscriptUpdate?: (partialTranscript: string) => void
+    onTranscriptUpdate?: (partialTranscript: string) => void,
+    options?: {
+      checkpointKey?: string;
+      projectId?: string;
+      sourceVideoId?: string;
+      fresh?: boolean;
+    }
   ): Promise<string> {
+    const existingCp =
+      !options?.fresh && options?.checkpointKey
+        ? loadTranscriptionCheckpoint(options.checkpointKey)
+        : null;
+
+    if (existingCp?.transcriptComplete && existingCp.fullTranscript.trim()) {
+      onTranscriptUpdate?.(existingCp.fullTranscript.trim());
+      return existingCp.fullTranscript.trim();
+    }
+
+    const cp =
+      existingCp ??
+      createInitialCheckpoint({
+        key: options?.checkpointKey ?? `disk:${diskPath}`,
+        projectId: options?.projectId ?? 'default',
+        sourceLabel: diskPath.split(/[\\/]/).pop() || diskPath,
+        diskPath,
+        sourceVideoId: options?.sourceVideoId,
+        chunkDurationSeconds: 300,
+      });
+
     onProgress?.({
       progress: computeChunkedTranscriptionProgress({ phase: 'extracting' }),
       stage: '1. Connecting to local ffmpeg audio extractor...',
@@ -526,7 +625,7 @@ export const studioApi = {
     const response = await fetch('/api/ai/transcribe-disk', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ diskPath }),
+      body: JSON.stringify({ diskPath, fresh: Boolean(options?.fresh) }),
     });
 
     if (!response.ok) {
@@ -536,6 +635,11 @@ export const studioApi = {
         message = errBody.error || message;
       } catch {
         // Ignore parse error
+      }
+      if (options?.checkpointKey) {
+        cp.failedStage = 'extracting';
+        cp.lastError = message;
+        saveTranscriptionCheckpoint(cp);
       }
       throw new Error(message);
     }
@@ -567,11 +671,27 @@ export const studioApi = {
         message?: string;
         progress?: number;
         chunkIndex?: number;
+        rawChunkIndex?: number;
         totalChunks?: number;
+        text?: string;
         transcriptSoFar?: string;
         transcript?: string;
         error?: string;
       };
+
+      if (typeof payload.totalChunks === 'number' && payload.totalChunks > 0) {
+        cp.totalChunks = payload.totalChunks;
+      }
+
+      if (
+        typeof payload.rawChunkIndex === 'number' &&
+        (eventType === 'chunk' || eventType === 'progress')
+      ) {
+        cp.completedChunks[payload.rawChunkIndex] = (payload.text ?? '').trim();
+        if (options?.checkpointKey) {
+          saveTranscriptionCheckpoint(cp);
+        }
+      }
 
       if (eventType === 'progress' && payload.message) {
         const pct =
@@ -583,8 +703,10 @@ export const studioApi = {
                 totalChunks: payload.totalChunks,
               });
         onProgress?.({ progress: pct, stage: payload.message });
-      } else if (eventType === 'chunk' && payload.transcriptSoFar) {
-        onTranscriptUpdate?.(payload.transcriptSoFar);
+      } else if (eventType === 'chunk' && payload.transcriptSoFar !== undefined) {
+        if (payload.transcriptSoFar) {
+          onTranscriptUpdate?.(payload.transcriptSoFar);
+        }
         if (typeof payload.progress === 'number') {
           onProgress?.({
             progress: payload.progress,
@@ -593,6 +715,13 @@ export const studioApi = {
         }
       } else if (eventType === 'complete' && payload.transcript) {
         finalTranscript = payload.transcript;
+        if (options?.checkpointKey) {
+          cp.transcriptComplete = true;
+          cp.fullTranscript = payload.transcript;
+          cp.failedStage = undefined;
+          cp.lastError = undefined;
+          saveTranscriptionCheckpoint(cp);
+        }
         onTranscriptUpdate?.(payload.transcript);
         if (typeof payload.progress === 'number') {
           onProgress?.({
@@ -601,28 +730,43 @@ export const studioApi = {
           });
         }
       } else if (eventType === 'error') {
-        throw new Error(payload.error || 'Disk audio transcription failed.');
+        const errMsg = payload.error || 'Disk audio transcription failed.';
+        if (options?.checkpointKey) {
+          cp.failedStage = 'transcribing';
+          cp.lastError = errMsg;
+          saveTranscriptionCheckpoint(cp);
+        }
+        throw new Error(errMsg);
       }
     };
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
 
-      let boundary = buffer.indexOf('\n\n');
-      while (boundary !== -1) {
-        const block = buffer.slice(0, boundary).trim();
-        buffer = buffer.slice(boundary + 2);
-        if (block) {
-          processEventBlock(block);
+        let boundary = buffer.indexOf('\n\n');
+        while (boundary !== -1) {
+          const block = buffer.slice(0, boundary).trim();
+          buffer = buffer.slice(boundary + 2);
+          if (block) {
+            processEventBlock(block);
+          }
+          boundary = buffer.indexOf('\n\n');
         }
-        boundary = buffer.indexOf('\n\n');
       }
-    }
 
-    if (buffer.trim()) {
-      processEventBlock(buffer.trim());
+      if (buffer.trim()) {
+        processEventBlock(buffer.trim());
+      }
+    } catch (err) {
+      if (options?.checkpointKey && !cp.lastError) {
+        cp.failedStage = 'transcribing';
+        cp.lastError = err instanceof Error ? err.message : 'Stream interrupted.';
+        saveTranscriptionCheckpoint(cp);
+      }
+      throw err;
     }
 
     if (!finalTranscript.trim()) {
@@ -637,13 +781,32 @@ export const studioApi = {
     sourceVideoId?: string;
     diskPath?: string;
     cfg: RunnerConfig;
+    checkpointKey?: string;
     onProgress?: (update: ProgressUpdate) => void;
     onTranscriptUpdate?: (partialTranscript: string) => void;
   }): Promise<string> {
-    const { projectId, sourceVideoId, diskPath, cfg, onProgress, onTranscriptUpdate } = params;
+    const {
+      projectId,
+      sourceVideoId,
+      diskPath,
+      cfg,
+      checkpointKey,
+      onProgress,
+      onTranscriptUpdate,
+    } = params;
+
+    const existingCp = checkpointKey
+      ? loadTranscriptionCheckpoint(checkpointKey)
+      : null;
+
+    if (existingCp?.transcriptComplete && existingCp.fullTranscript.trim()) {
+      onTranscriptUpdate?.(existingCp.fullTranscript.trim());
+      return existingCp.fullTranscript.trim();
+    }
+
     onProgress?.({
       progress: computeChunkedTranscriptionProgress({ phase: 'extracting' }),
-      stage: '1. Extracting 16 kHz mono WAV chunks via local Python ffmpeg runner...',
+      stage: '1. Extracting compact audio chunks via local Python ffmpeg runner...',
     });
 
     const session = await fetchJson<{
@@ -663,23 +826,59 @@ export const studioApi = {
       }
     );
 
-    const parts: string[] = [];
-    try {
-      for (let i = 0; i < session.totalChunks; i++) {
-        const startSec = i * (session.chunkDurationSeconds || 180);
-        const endSec = startSec + (session.chunkDurationSeconds || 180);
-        onProgress?.({
-          progress: computeChunkedTranscriptionProgress({
-            phase: 'transcribing',
-            chunkIndex: i,
-            totalChunks: session.totalChunks,
-          }),
-          stage:
-            session.totalChunks > 1
-              ? `2. Transcribing audio chunk ${i + 1}/${session.totalChunks} (${formatOffsetLabel(startSec)}–${formatOffsetLabel(endSec)}) with Gemini...`
-              : '2. Transcribing extracted audio with Gemini...',
-        });
+    const totalChunks = session.totalChunks;
+    const cp =
+      existingCp && existingCp.totalChunks === totalChunks
+        ? {
+            ...existingCp,
+            completedChunks: { ...existingCp.completedChunks },
+          }
+        : createInitialCheckpoint({
+            key: checkpointKey ?? `runner:${projectId}:${session.filename}`,
+            projectId,
+            sourceLabel: session.filename,
+            diskPath,
+            sourceVideoId,
+            chunkDurationSeconds: session.chunkDurationSeconds || 300,
+          });
+    cp.totalChunks = totalChunks;
+    cp.chunkDurationSeconds = session.chunkDurationSeconds || 300;
 
+    const parts = new Array<string>(totalChunks).fill('');
+    for (const [k, text] of Object.entries(cp.completedChunks)) {
+      const idx = Number.parseInt(k, 10);
+      if (!Number.isNaN(idx) && idx >= 0 && idx < totalChunks) {
+        parts[idx] = text;
+      }
+    }
+
+    const missingIndices = computeRemainingChunkIndices(
+      totalChunks,
+      cp.completedChunks
+    );
+    let completedCount = totalChunks - missingIndices.length;
+
+    if (completedCount > 0) {
+      const restored = buildTranscriptFromChunks(cp.completedChunks, totalChunks);
+      if (restored) onTranscriptUpdate?.(restored);
+    }
+
+    onProgress?.({
+      progress: computeChunkedTranscriptionProgress({
+        phase: 'transcribing',
+        chunkIndex: completedCount,
+        totalChunks,
+      }),
+      stage:
+        completedCount > 0
+          ? `2. Resuming from checkpoint (${completedCount}/${totalChunks} done, ${missingIndices.length} left)...`
+          : totalChunks > 1
+            ? `2. Transcribing ${totalChunks} audio chunks (${Math.min(3, totalChunks)}x parallel)...`
+            : '2. Transcribing extracted audio with Gemini...',
+    });
+
+    try {
+      await runWithConcurrency(missingIndices, 3, async (i) => {
         const chunk = await fetchJson<{
           index: number;
           startSeconds: number;
@@ -695,23 +894,37 @@ export const studioApi = {
           filename: chunk.filename,
         });
 
-        if (transcript.trim()) {
-          parts.push(transcript.trim());
-          onTranscriptUpdate?.(parts.join('\n'));
+        const cleanSeg = transcript.trim();
+        cp.completedChunks[i] = cleanSeg;
+        if (checkpointKey) {
+          saveTranscriptionCheckpoint(cp);
+        }
+
+        completedCount += 1;
+        if (cleanSeg) {
+          parts[i] = cleanSeg;
+          onTranscriptUpdate?.(parts.filter(Boolean).join('\n'));
         }
 
         onProgress?.({
           progress: computeChunkedTranscriptionProgress({
             phase: 'transcribing',
-            chunkIndex: i + 1,
-            totalChunks: session.totalChunks,
+            chunkIndex: completedCount,
+            totalChunks,
           }),
           stage:
-            session.totalChunks > 1
-              ? `2. Completed chunk ${i + 1}/${session.totalChunks}`
+            totalChunks > 1
+              ? `2. Completed chunk ${completedCount}/${totalChunks}`
               : '2. Audio transcription complete',
         });
+      });
+    } catch (err) {
+      if (checkpointKey) {
+        cp.failedStage = 'transcribing';
+        cp.lastError = err instanceof Error ? err.message : 'Chunk transcription failed.';
+        saveTranscriptionCheckpoint(cp);
       }
+      throw err;
     } finally {
       void fetch(
         `${cfg.localApiUrl}/api/audio-chunks/${encodeURIComponent(session.sessionId)}`,
@@ -721,11 +934,18 @@ export const studioApi = {
       });
     }
 
-    const combined = parts.join('\n').trim();
+    const combined = parts.filter(Boolean).join('\n').trim();
     if (!combined) {
       throw new Error(
         `No spoken dialogue was detected in "${session.filename}". Verify the audio track or paste a transcript manually.`
       );
+    }
+    if (checkpointKey) {
+      cp.transcriptComplete = true;
+      cp.fullTranscript = combined;
+      cp.failedStage = undefined;
+      cp.lastError = undefined;
+      saveTranscriptionCheckpoint(cp);
     }
     return combined;
   },

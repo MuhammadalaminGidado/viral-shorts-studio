@@ -21,7 +21,7 @@ from pydantic import BaseModel
 PROJECTS_ROOT = Path.home() / "Desktop" / "shorts_projects"
 SHARED_ASSETS_DIR = PROJECTS_ROOT / "_shared_assets"
 SCRIPTS_DIR = Path(__file__).resolve().parent
-CHUNK_SECONDS = 180
+CHUNK_SECONDS = 300
 
 ALLOWED_MEDIA_EXTENSIONS = {
     ".mp4",
@@ -237,6 +237,42 @@ def probe_media(path: Path) -> dict[str, Any]:
         return {}
 
 
+def probe_media_cached(path: Path, meta: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    if not path.is_file():
+        return {}, False
+    try:
+        st = path.stat()
+        mtime_ns = st.st_mtime_ns
+        size_bytes = st.st_size
+    except OSError:
+        return probe_media(path), False
+
+    cache = meta.setdefault("probeCache", {})
+    cached = cache.get(path.name)
+    if (
+        isinstance(cached, dict)
+        and cached.get("mtimeNs") == mtime_ns
+        and cached.get("sizeBytes") == size_bytes
+    ):
+        return {
+            "width": cached.get("width"),
+            "height": cached.get("height"),
+            "duration": cached.get("duration"),
+        }, False
+
+    info = probe_media(path)
+    if info:
+        cache[path.name] = {
+            "mtimeNs": mtime_ns,
+            "sizeBytes": size_bytes,
+            "width": info.get("width"),
+            "height": info.get("height"),
+            "duration": info.get("duration"),
+        }
+        return info, True
+    return {}, False
+
+
 def create_image_thumb(original: Path) -> Path | None:
     if original.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
         return None
@@ -312,11 +348,14 @@ def default_render_config(source: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def build_sources_list(pdir: Path, meta: dict[str, Any]) -> list[dict[str, Any]]:
+def build_sources_list(
+    pdir: Path, meta: dict[str, Any]
+) -> tuple[list[dict[str, Any]], bool]:
     source_dir = pdir / "source"
     if not source_dir.is_dir():
-        return []
+        return [], False
     sources: list[dict[str, Any]] = []
+    cache_dirty = False
     source_meta = meta.get("source") or {}
     per_file_meta = meta.get("sourceMeta") or {}
     for f in sorted(source_dir.iterdir()):
@@ -325,7 +364,8 @@ def build_sources_list(pdir: Path, meta: dict[str, Any]) -> list[dict[str, Any]]
         thumb = source_dir / f"{f.stem}_thumb.jpg"
         if not thumb.is_file() and f.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm", ".m4v"}:
             create_video_thumb(f, thumb)
-        info = probe_media(f)
+        info, probed = probe_media_cached(f, meta)
+        cache_dirty = cache_dirty or probed
         w = info.get("width") or 1920
         h = info.get("height") or 1080
         dur = float(info.get("duration") or 0.0)
@@ -333,6 +373,7 @@ def build_sources_list(pdir: Path, meta: dict[str, Any]) -> list[dict[str, Any]]
         yt_url = meta.get("youtubeUrl") or meta.get("url") or source_meta.get("url") or ""
         origin = fmeta.get("origin") or ("youtube" if yt_url and not f.is_symlink() else "local")
         disk_path = fmeta.get("localDiskPath") or str(f.resolve())
+        st = f.stat()
         sources.append(
             {
                 "id": f.name,
@@ -342,15 +383,15 @@ def build_sources_list(pdir: Path, meta: dict[str, Any]) -> list[dict[str, Any]]
                 "quality": quality_from_height(h),
                 "durationSeconds": round(dur, 2),
                 "durationFormatted": format_duration(dur),
-                "sizeMb": round(f.stat().st_size / (1024 * 1024), 2),
+                "sizeMb": round(st.st_size / (1024 * 1024), 2),
                 "thumbnailUrl": f"/files/{pdir.name}/source/{thumb.name}" if thumb.is_file() else "",
                 "youtubeUrl": yt_url,
                 "origin": origin,
                 "localDiskPath": disk_path,
-                "downloadedAt": datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(),
+                "downloadedAt": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
             }
         )
-    return sources
+    return sources, cache_dirty
 
 
 def guess_asset_category(name: str, mime: str) -> str:
@@ -409,23 +450,28 @@ def build_assets_list(
     return items
 
 
-def build_outputs_list(pdir: Path, meta: dict[str, Any]) -> list[dict[str, Any]]:
+def build_outputs_list(
+    pdir: Path, meta: dict[str, Any]
+) -> tuple[list[dict[str, Any]], bool]:
     out_dir = pdir / "output"
     if not out_dir.is_dir():
-        return []
+        return [], False
     outputs_meta = meta.get("outputsMeta") or {}
     items: list[dict[str, Any]] = []
+    cache_dirty = False
     for f in sorted(out_dir.iterdir()):
         if not f.is_file() or f.suffix.lower() != ".mp4":
             continue
         thumb = out_dir / f"{f.stem}_thumbnail.jpg"
         if not thumb.is_file():
             create_video_thumb(f, thumb)
-        info = probe_media(f)
+        info, probed = probe_media_cached(f, meta)
+        cache_dirty = cache_dirty or probed
         w = info.get("width") or 1080
         h = info.get("height") or 1920
         is_2k = w >= 1440 or h >= 2560
         saved = outputs_meta.get(f.name) or {}
+        st = f.stat()
         items.append(
             {
                 "id": f.name,
@@ -443,17 +489,19 @@ def build_outputs_list(pdir: Path, meta: dict[str, Any]) -> list[dict[str, Any]]
                 "youtubeDescription": saved.get("youtubeDescription", ""),
                 "hashtags": saved.get("hashtags", ["#Shorts"]),
                 "createdAt": saved.get("createdAt")
-                or datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(),
+                or datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
             }
         )
-    return items
+    return items, cache_dirty
 
 
-def build_project_summary(pdir: Path) -> dict[str, Any]:
-    meta = read_meta(pdir)
-    sources = build_sources_list(pdir, meta)
-    outputs = build_outputs_list(pdir, meta)
-    proj_assets = build_assets_list(pdir / "assets", "project", pdir.name, meta.get("assetMeta") or {})
+def _assemble_summary(
+    pdir: Path,
+    meta: dict[str, Any],
+    sources: list[dict[str, Any]],
+    outputs: list[dict[str, Any]],
+    proj_assets: list[dict[str, Any]],
+) -> dict[str, Any]:
     thumb_url = (
         (outputs[0]["thumbnailUrl"] if outputs and outputs[0]["thumbnailUrl"] else "")
         or (sources[0]["thumbnailUrl"] if sources and sources[0]["thumbnailUrl"] else "")
@@ -473,13 +521,25 @@ def build_project_summary(pdir: Path) -> dict[str, Any]:
     }
 
 
+def build_project_summary(pdir: Path) -> dict[str, Any]:
+    meta = read_meta(pdir)
+    sources, src_dirty = build_sources_list(pdir, meta)
+    outputs, out_dirty = build_outputs_list(pdir, meta)
+    if src_dirty or out_dirty:
+        write_meta(pdir, meta)
+    proj_assets = build_assets_list(pdir / "assets", "project", pdir.name, meta.get("assetMeta") or {})
+    return _assemble_summary(pdir, meta, sources, outputs, proj_assets)
+
+
 def build_project_data(pdir: Path) -> dict[str, Any]:
     meta = read_meta(pdir)
-    summary = build_project_summary(pdir)
-    sources = build_sources_list(pdir, meta)
+    sources, src_dirty = build_sources_list(pdir, meta)
+    outputs, out_dirty = build_outputs_list(pdir, meta)
+    if src_dirty or out_dirty:
+        write_meta(pdir, meta)
     proj_assets = build_assets_list(pdir / "assets", "project", pdir.name, meta.get("assetMeta") or {})
     shared_assets = build_assets_list(SHARED_ASSETS_DIR, "shared", "_shared_assets", {})
-    outputs = build_outputs_list(pdir, meta)
+    summary = _assemble_summary(pdir, meta, sources, outputs, proj_assets)
     return {
         **summary,
         "transcript": meta.get("transcript") or "",
@@ -706,7 +766,9 @@ def download_video(project_id: str, req: DownloadRequest) -> dict[str, Any]:
     meta["youtubeUrl"] = req.url
     write_meta(pdir, meta)
 
-    sources = build_sources_list(pdir, meta)
+    sources, dirty = build_sources_list(pdir, meta)
+    if dirty:
+        write_meta(pdir, meta)
     if not sources:
         raise HTTPException(status_code=500, detail="Download completed but no video file was found in source/.")
 
@@ -902,7 +964,9 @@ def create_audio_chunks(project_id: str, req: AudioChunksRequest) -> dict[str, A
 
     session_id = uuid.uuid4().hex
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"vss_chunks_{session_id[:8]}_"))
-    segment_pattern = str(tmp_dir / "chunk_%04d.wav")
+    chunk_mime = "audio/mp3"
+    mp3_pattern = str(tmp_dir / "chunk_%04d.mp3")
+    wav_pattern = str(tmp_dir / "chunk_%04d.wav")
 
     res = subprocess.run(
         [
@@ -922,12 +986,43 @@ def create_audio_chunks(project_id: str, req: AudioChunksRequest) -> dict[str, A
             "-reset_timestamps",
             "1",
             "-c:a",
-            "pcm_s16le",
-            segment_pattern,
+            "libmp3lame",
+            "-b:a",
+            "24k",
+            mp3_pattern,
         ],
         capture_output=True,
         text=True,
     )
+
+    if res.returncode != 0 and "does not contain any stream" not in (res.stderr or ""):
+        for stale in tmp_dir.iterdir():
+            stale.unlink(missing_ok=True)
+        chunk_mime = "audio/wav"
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(target_path),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "segment",
+                "-segment_time",
+                str(CHUNK_SECONDS),
+                "-reset_timestamps",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                wav_pattern,
+            ],
+            capture_output=True,
+            text=True,
+        )
 
     if res.returncode != 0:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -936,7 +1031,8 @@ def create_audio_chunks(project_id: str, req: AudioChunksRequest) -> dict[str, A
             raise HTTPException(status_code=400, detail=f"No audio track found in {target_path.name}.")
         raise HTTPException(status_code=500, detail=f"ffmpeg failed to extract audio: {stderr[-300:]}")
 
-    chunk_files = sorted(f for f in tmp_dir.iterdir() if f.name.startswith("chunk_") and f.suffix == ".wav")
+    ext = ".mp3" if chunk_mime == "audio/mp3" else ".wav"
+    chunk_files = sorted(f for f in tmp_dir.iterdir() if f.name.startswith("chunk_") and f.suffix == ext)
     if not chunk_files:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail="ffmpeg produced zero audio chunks.")
@@ -956,6 +1052,7 @@ def create_audio_chunks(project_id: str, req: AudioChunksRequest) -> dict[str, A
         AUDIO_SESSIONS[session_id] = {
             "dir": tmp_dir,
             "files": chunk_files,
+            "mimeType": chunk_mime,
             "filename": target_path.name,
             "createdAt": now_iso(),
         }
@@ -979,17 +1076,17 @@ def get_audio_chunk(session_id: str, chunk_index: int) -> dict[str, Any]:
     if chunk_index < 0 or chunk_index >= len(files):
         raise HTTPException(status_code=404, detail="Audio chunk index out of range.")
 
-    wav_path = files[chunk_index]
-    if not wav_path.is_file():
+    chunk_path = files[chunk_index]
+    if not chunk_path.is_file():
         raise HTTPException(status_code=404, detail="Audio chunk file missing.")
 
-    wav_b64 = base64.b64encode(wav_path.read_bytes()).decode("ascii")
+    chunk_b64 = base64.b64encode(chunk_path.read_bytes()).decode("ascii")
     return {
         "index": chunk_index,
         "startSeconds": chunk_index * CHUNK_SECONDS,
-        "mimeType": "audio/wav",
+        "mimeType": session.get("mimeType", "audio/wav"),
         "filename": session["filename"],
-        "base64": wav_b64,
+        "base64": chunk_b64,
     }
 
 

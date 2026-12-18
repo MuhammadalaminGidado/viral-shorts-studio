@@ -4,6 +4,13 @@ import {
   computeChunkedTranscriptionProgress,
   type ProgressUpdate,
 } from '../utils/processProgress';
+import {
+  buildCheckpointKey,
+  clearTranscriptionCheckpoint,
+  createInitialCheckpoint,
+  loadTranscriptionCheckpoint,
+  saveTranscriptionCheckpoint,
+} from '../utils/transcriptionCheckpoint';
 import type {
   AnalyzeClipsRequest,
   AssetCategory,
@@ -188,19 +195,49 @@ export function useTranscribeAndAnalyzeLocalVideo(
       sourceVideoId?: string;
       youtubeUrl?: string;
       projectTitle?: string;
+      fresh?: boolean;
+      checkpointKey?: string;
       onProgress?: (update: ProgressUpdate) => void;
       onTranscriptReady?: (transcript: string) => void;
     }) => {
       const cleanDiskPath = (vars.diskPath ?? '').trim();
-      let transcript: string;
+      const cpKey =
+        vars.checkpointKey ||
+        buildCheckpointKey({
+          projectId: projectId ?? 'default',
+          sourceVideoId: vars.sourceVideoId,
+          diskPath: cleanDiskPath,
+          file: vars.file
+            ? {
+                name: vars.file.name,
+                size: vars.file.size,
+                lastModified: vars.file.lastModified,
+              }
+            : undefined,
+        });
 
-      if (!cfg.mockMode && projectId && (vars.sourceVideoId || cleanDiskPath)) {
+      if (vars.fresh) {
+        clearTranscriptionCheckpoint(cpKey);
+      }
+
+      const existingCp = vars.fresh ? null : loadTranscriptionCheckpoint(cpKey);
+      let transcript = '';
+
+      if (existingCp?.transcriptComplete && existingCp.fullTranscript.trim()) {
+        transcript = existingCp.fullTranscript.trim();
+        vars.onTranscriptReady?.(transcript);
+        vars.onProgress?.({
+          progress: computeChunkedTranscriptionProgress({ phase: 'analyzing' }),
+          stage: 'Restored saved transcript from checkpoint — resuming viral analysis...',
+        });
+      } else if (!cfg.mockMode && projectId && (vars.sourceVideoId || cleanDiskPath)) {
         try {
           transcript = await studioApi.transcribeViaLocalRunner({
             projectId,
             sourceVideoId: vars.sourceVideoId,
             diskPath: cleanDiskPath || undefined,
             cfg,
+            checkpointKey: cpKey,
             onProgress: vars.onProgress,
             onTranscriptUpdate: vars.onTranscriptReady,
           });
@@ -213,7 +250,13 @@ export function useTranscribeAndAnalyzeLocalVideo(
             transcript = await studioApi.transcribeLocalDiskPath(
               cleanDiskPath,
               vars.onProgress,
-              vars.onTranscriptReady
+              vars.onTranscriptReady,
+              {
+                checkpointKey: cpKey,
+                projectId: projectId ?? 'default',
+                sourceVideoId: vars.sourceVideoId,
+                fresh: vars.fresh,
+              }
             );
           } else {
             throw err;
@@ -223,13 +266,24 @@ export function useTranscribeAndAnalyzeLocalVideo(
         transcript = await studioApi.transcribeLocalDiskPath(
           cleanDiskPath,
           vars.onProgress,
-          vars.onTranscriptReady
+          vars.onTranscriptReady,
+          {
+            checkpointKey: cpKey,
+            projectId: projectId ?? 'default',
+            sourceVideoId: vars.sourceVideoId,
+            fresh: vars.fresh,
+          }
         );
       } else if (vars.file) {
         transcript = await studioApi.transcribeLocalVideoFile(
           vars.file,
           vars.onProgress,
-          vars.onTranscriptReady
+          vars.onTranscriptReady,
+          {
+            checkpointKey: cpKey,
+            projectId: projectId ?? 'default',
+            sourceVideoId: vars.sourceVideoId,
+          }
         );
       } else {
         throw new Error(
@@ -237,28 +291,71 @@ export function useTranscribeAndAnalyzeLocalVideo(
         );
       }
 
+      const cpAfterTranscribe =
+        loadTranscriptionCheckpoint(cpKey) ??
+        createInitialCheckpoint({
+          key: cpKey,
+          projectId: projectId ?? 'default',
+          sourceLabel:
+            vars.file?.name ||
+            cleanDiskPath.split(/[\\/]/).pop() ||
+            vars.sourceVideoId ||
+            'source',
+          diskPath: cleanDiskPath || undefined,
+          sourceVideoId: vars.sourceVideoId,
+        });
+      cpAfterTranscribe.transcriptComplete = true;
+      cpAfterTranscribe.fullTranscript = transcript;
+      saveTranscriptionCheckpoint(cpAfterTranscribe);
+
       vars.onTranscriptReady?.(transcript);
       vars.onProgress?.({
         progress: computeChunkedTranscriptionProgress({ phase: 'analyzing' }),
         stage: '3. Ranking 15–55s viral moments with Clip Caption Analyst...',
       });
-      const result = await studioApi.analyzeViralClips({
-        transcript,
-        youtubeUrl: vars.youtubeUrl,
-        projectTitle: vars.projectTitle,
-      });
+
+      let clipsResult: Awaited<ReturnType<typeof studioApi.analyzeViralClips>>;
+      try {
+        clipsResult = await studioApi.analyzeViralClips({
+          transcript,
+          youtubeUrl: vars.youtubeUrl,
+          projectTitle: vars.projectTitle,
+        });
+      } catch (err) {
+        cpAfterTranscribe.failedStage = 'analyzing';
+        cpAfterTranscribe.lastError =
+          err instanceof Error ? err.message : 'Viral clip analysis failed.';
+        saveTranscriptionCheckpoint(cpAfterTranscribe);
+        throw err;
+      }
+
       if (projectId) {
         vars.onProgress?.({
           progress: computeChunkedTranscriptionProgress({ phase: 'saving' }),
           stage: '4. Saving transcript and viral clips to project.json...',
         });
-        await studioApi.saveProjectAnalysis(projectId, transcript, result.clips, cfg);
+        try {
+          await studioApi.saveProjectAnalysis(
+            projectId,
+            transcript,
+            clipsResult.clips,
+            cfg
+          );
+        } catch (err) {
+          cpAfterTranscribe.failedStage = 'saving';
+          cpAfterTranscribe.lastError =
+            err instanceof Error ? err.message : 'Saving project analysis failed.';
+          saveTranscriptionCheckpoint(cpAfterTranscribe);
+          throw err;
+        }
       }
+
+      clearTranscriptionCheckpoint(cpKey);
       vars.onProgress?.({
         progress: computeChunkedTranscriptionProgress({ phase: 'done' }),
         stage: 'Transcription and viral moment discovery complete',
       });
-      return { transcript, clips: result.clips };
+      return { transcript, clips: clipsResult.clips };
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['projects'] });
