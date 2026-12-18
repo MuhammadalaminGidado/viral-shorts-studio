@@ -1,0 +1,595 @@
+import 'dotenv/config';
+import express from 'express';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { GoogleGenAI } from '@google/genai';
+import {
+  isPathInsideRoots,
+  resolveConfinedLocalMediaPath,
+} from './src/utils/localMediaPath';
+import { computeChunkedTranscriptionProgress } from './src/utils/processProgress';
+
+const execFileAsync = promisify(execFile);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const DISK_CHUNK_SECONDS = 180;
+
+function formatOffsetTag(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+async function transcribeMediaSegment(params: {
+  ai: GoogleGenAI;
+  mediaBase64: string;
+  mimeType: string;
+  offsetSeconds: number;
+  filename?: string;
+}): Promise<string> {
+  const startSec = Math.max(0, Math.floor(params.offsetSeconds || 0));
+  const offsetTag = formatOffsetTag(startSec);
+
+  const systemInstruction = `You are a precise verbatim speech transcriber for long-form video editing.
+Transcribe all spoken dialogue cleanly into timestamped lines formatted strictly as:
+[MM:SS] Speaker: Spoken dialogue
+
+Rules:
+- Always start timestamps from the provided segment start offset (${offsetTag}). Add elapsed seconds within this segment to ${offsetTag}.
+- Keep each line concise (1-2 sentences or natural pause) so a clip editor can pinpoint exact 15-55s moments.
+- Distinguish speakers cleanly (e.g. Host, Guest, Speaker 1) when multiple voices are present.
+- If a segment contains only silence or non-speech music, return an empty string.
+- Output plain transcript lines only — no markdown fences, summaries, or commentary.`;
+
+  const promptText = [
+    params.filename ? `Source Filename: ${params.filename}` : '',
+    `Segment Start Timestamp Offset: ${offsetTag} (${startSec} seconds into the full video).`,
+    'Transcribe the spoken dialogue in this media segment with accurate [MM:SS] timestamps.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const mediaType = params.mimeType.startsWith('video/') ? 'video' : 'audio';
+
+  const interaction = await params.ai.interactions.create({
+    model: 'gemini-4-hydrogen',
+    input: [
+      {
+        type: mediaType,
+        mime_type: params.mimeType,
+        data: params.mediaBase64,
+      },
+      {
+        type: 'text',
+        text: promptText,
+      },
+    ],
+    system_instruction: systemInstruction,
+    store: false,
+  });
+
+  return (interaction.output_text ?? '').trim();
+}
+
+function getAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error('GEMINI_API_KEY is not configured in environment secrets.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '25mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'viral-shorts-studio' });
+  });
+
+  // 1. Viral Clip Discovery ("Clip Caption Analyst")
+  app.post('/api/ai/analyze', async (req, res) => {
+    try {
+      const { transcript, youtubeUrl, projectTitle } = req.body as {
+        transcript?: string;
+        youtubeUrl?: string;
+        projectTitle?: string;
+      };
+
+      const cleanTranscript = (transcript ?? '').trim();
+      const cleanUrl = (youtubeUrl ?? '').trim();
+
+      if (!cleanTranscript && !cleanUrl) {
+        res.status(400).json({
+          error: 'Provide a video transcript or YouTube URL to analyze viral moments.',
+        });
+        return;
+      }
+
+      const ai = getAiClient();
+
+      const systemInstruction = `You are "Clip Caption Analyst", an elite YouTube Shorts retention editor.
+Analyze the provided long-form video transcript (and/or URL context) and identify up to 10 high-retention viral moments suited for 9:16 vertical Shorts.
+
+Strict requirements:
+- Each moment MUST be between 15 and 55 seconds long.
+- Provide exact "MM:SS-MM:SS" range matching timestamps in the transcript (or realistic timestamps if only URL/notes are provided).
+- Rank moments from 1 (highest viral potential) to N, with viralScore from 0 to 100.
+- hookMechanism: concise explanation (1-2 sentences) of the psychological retention trigger (curiosity gap, contrarian claim, high-stakes confession, pattern interrupt, etc.).
+- hookCaption: a spoiler-free 3 to 8 word opening hook burned onto the 3.0s still-image intro before dialogue starts. NEVER spoil the punchline.`;
+
+      const promptParts = [
+        projectTitle ? `Project Title: ${projectTitle}` : '',
+        cleanUrl ? `YouTube URL: ${cleanUrl}` : '',
+        cleanTranscript ? `Transcript:\n${cleanTranscript}` : 'No raw transcript provided; infer high-retention segment structure from the title and URL.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        input: promptParts,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              clips: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    rank: { type: 'integer' },
+                    title: { type: 'string' },
+                    range: { type: 'string' },
+                    duration: { type: 'integer' },
+                    viralScore: { type: 'integer' },
+                    hookMechanism: { type: 'string' },
+                    hookCaption: { type: 'string' },
+                    transcriptExcerpt: { type: 'string' },
+                  },
+                  required: [
+                    'rank',
+                    'title',
+                    'range',
+                    'duration',
+                    'viralScore',
+                    'hookMechanism',
+                    'hookCaption',
+                  ],
+                },
+              },
+            },
+            required: ['clips'],
+          },
+        },
+      });
+
+      const raw = interaction.output_text?.trim() || '{"clips":[]}';
+      const parsed = JSON.parse(raw) as {
+        clips?: Array<{
+          rank: number;
+          title: string;
+          range: string;
+          duration: number;
+          viralScore: number;
+          hookMechanism: string;
+          hookCaption: string;
+          transcriptExcerpt?: string;
+        }>;
+      };
+
+      const clips = (parsed.clips ?? []).slice(0, 10).map((clip, idx) => ({
+        id: `clip-${Date.now()}-${idx + 1}`,
+        rank: clip.rank || idx + 1,
+        title: clip.title,
+        range: clip.range,
+        duration: Math.max(15, Math.min(55, Math.round(clip.duration || 30))),
+        viralScore: Math.max(0, Math.min(100, Math.round(clip.viralScore || 80))),
+        hookMechanism: clip.hookMechanism,
+        hookCaption: clip.hookCaption,
+        transcriptExcerpt: clip.transcriptExcerpt ?? '',
+      }));
+
+      res.json({ clips });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to analyze viral moments with Gemini.';
+      console.error('[POST /api/ai/analyze]', message);
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // 2. Synced SRT & YouTube Shorts Metadata Generation
+  app.post('/api/ai/captions', async (req, res) => {
+    try {
+      const { clipRange, clipTitle, hookCaption, transcriptContext } = req.body as {
+        clipRange?: string;
+        clipTitle?: string;
+        hookCaption?: string;
+        transcriptContext?: string;
+      };
+
+      if (!clipRange || !transcriptContext?.trim()) {
+        res.status(400).json({
+          error: 'Clip range and transcript context are required to generate synced SRT captions.',
+        });
+        return;
+      }
+
+      const ai = getAiClient();
+
+      const systemInstruction = `You are a YouTube Shorts captioning and packaging specialist.
+Generate:
+1. srtContent: Valid .srt subtitle text with crisp short cues (2-7 words per cue) for fast mobile reading.
+   CRITICAL: Dialogue timestamps MUST start at 00:00:00,000 (not 00:00:03,000), because build_short.py automatically shifts captions +3.0s after the still-image intro.
+   Make cue timings cover the clip duration smoothly without overlaps.
+2. title: High-CTR YouTube Shorts title strictly under 60 characters.
+3. description: Concise 1-2 sentence YouTube Shorts description summarizing the takeaway without spoilers.
+4. hashtags: Array of 5 to 8 relevant hashtags, ALWAYS including "#Shorts".`;
+
+      const inputPrompt = [
+        `Clip Range: ${clipRange}`,
+        clipTitle ? `Clip Topic: ${clipTitle}` : '',
+        hookCaption ? `Opening Still Hook: ${hookCaption}` : '',
+        `Transcript Excerpt / Context:\n${transcriptContext}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        input: inputPrompt,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              srtContent: { type: 'string' },
+              title: { type: 'string' },
+              description: { type: 'string' },
+              hashtags: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+            },
+            required: ['srtContent', 'title', 'description', 'hashtags'],
+          },
+        },
+      });
+
+      const raw = interaction.output_text?.trim() || '{}';
+      const parsed = JSON.parse(raw) as {
+        srtContent?: string;
+        title?: string;
+        description?: string;
+        hashtags?: string[];
+      };
+
+      const hashtags = Array.isArray(parsed.hashtags) ? parsed.hashtags : ['#Shorts'];
+      if (!hashtags.some((h) => h.toLowerCase() === '#shorts')) {
+        hashtags.unshift('#Shorts');
+      }
+
+      res.json({
+        srtContent: parsed.srtContent ?? '',
+        title: (parsed.title ?? clipTitle ?? 'Untitled Short').slice(0, 59),
+        description: parsed.description ?? '',
+        hashtags: hashtags.slice(0, 8),
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to generate SRT captions with Gemini.';
+      console.error('[POST /api/ai/captions]', message);
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // 3. Local Video / Audio Transcription
+  app.post('/api/ai/transcribe', async (req, res) => {
+    try {
+      const { mediaBase64, mimeType, offsetSeconds, filename } = req.body as {
+        mediaBase64?: string;
+        mimeType?: string;
+        offsetSeconds?: number;
+        filename?: string;
+      };
+
+      const cleanBase64 = (mediaBase64 ?? '').trim();
+      const cleanMime = (mimeType ?? '').trim().toLowerCase();
+
+      if (!cleanBase64) {
+        res.status(400).json({
+          error: 'Missing media payload for transcription.',
+        });
+        return;
+      }
+
+      if (!cleanMime.startsWith('audio/') && !cleanMime.startsWith('video/')) {
+        res.status(400).json({
+          error: 'Unsupported media MIME type. Expected an audio/* or video/* payload.',
+        });
+        return;
+      }
+
+      const startSec = Math.max(0, Math.floor(Number(offsetSeconds) || 0));
+      const ai = getAiClient();
+      const transcript = await transcribeMediaSegment({
+        ai,
+        mediaBase64: cleanBase64,
+        mimeType: cleanMime,
+        offsetSeconds: startSec,
+        filename,
+      });
+
+      res.json({ transcript });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to transcribe local media with Gemini.';
+      console.error('[POST /api/ai/transcribe]', message);
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // 4. Local Disk Path -> ffmpeg Chunked Audio Extraction + SSE Transcription
+  app.post('/api/ai/transcribe-disk', async (req, res) => {
+    const { diskPath } = req.body as { diskPath?: string };
+
+    const pathCheck = resolveConfinedLocalMediaPath(diskPath ?? '', {
+      homeDir: os.homedir(),
+      cwd: process.cwd(),
+      envRoots: process.env.LOCAL_MEDIA_ROOTS,
+    });
+
+    if (!pathCheck.ok) {
+      res.status(400).json({ error: pathCheck.error });
+      return;
+    }
+
+    let realPath: string;
+    try {
+      const stat = fs.statSync(pathCheck.resolvedPath);
+      if (!stat.isFile()) {
+        res.status(400).json({
+          error: `"${pathCheck.resolvedPath}" is a directory, not a media file.`,
+        });
+        return;
+      }
+      realPath = fs.realpathSync(pathCheck.resolvedPath);
+      if (!isPathInsideRoots(realPath, pathCheck.allowedRoots)) {
+        res.status(403).json({
+          error: 'Resolved file path escapes allowed local media directories.',
+        });
+        return;
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') {
+        res.status(404).json({
+          error: `File not found on this server at "${pathCheck.resolvedPath}". If you are using the cloud browser preview, the server cannot read your local drive — run the app locally or export an MP3/WAV/M4A audio file to upload in preview.`,
+        });
+        return;
+      }
+      res.status(400).json({
+        error: `Could not access "${pathCheck.resolvedPath}".`,
+      });
+      return;
+    }
+
+    let ai: GoogleGenAI;
+    try {
+      ai = getAiClient();
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'GEMINI_API_KEY is not configured in environment secrets.',
+      });
+      return;
+    }
+
+    try {
+      await execFileAsync('ffmpeg', ['-version']);
+    } catch {
+      res.status(500).json({
+        error:
+          'ffmpeg was not found on this server. Install ffmpeg (for example: brew install ffmpeg) and restart the server.',
+      });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (event: string, payload: unknown) => {
+      if (!res.writableEnded) {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vss-audio-'));
+    const filename = path.basename(realPath);
+
+    try {
+      sendEvent('progress', {
+        stage: 'extracting',
+        progress: computeChunkedTranscriptionProgress({ phase: 'extracting' }),
+        message: `Extracting 16 kHz mono audio chunks from "${filename}" with ffmpeg...`,
+      });
+
+      const segmentPattern = path.join(tmpDir, 'chunk_%04d.wav');
+      try {
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-i',
+            realPath,
+            '-vn',
+            '-ac',
+            '1',
+            '-ar',
+            '16000',
+            '-f',
+            'segment',
+            '-segment_time',
+            String(DISK_CHUNK_SECONDS),
+            '-reset_timestamps',
+            '1',
+            '-c:a',
+            'pcm_s16le',
+            segmentPattern,
+          ],
+          { maxBuffer: 10 * 1024 * 1024 }
+        );
+      } catch (ffmpegErr) {
+        const stderr = (ffmpegErr as { stderr?: string })?.stderr ?? '';
+        if (stderr.includes('does not contain any stream')) {
+          throw new Error(`No audio track found inside "${filename}".`);
+        }
+        throw new Error(
+          `ffmpeg failed to extract audio from "${filename}". Verify the file is a valid media container.`
+        );
+      }
+
+      if (clientClosed) return;
+
+      const chunkFiles = fs
+        .readdirSync(tmpDir)
+        .filter((f) => f.startsWith('chunk_') && f.endsWith('.wav'))
+        .sort();
+
+      if (chunkFiles.length === 0) {
+        throw new Error(`ffmpeg produced no audio segments for "${filename}".`);
+      }
+
+      const transcriptParts: string[] = [];
+      const totalChunks = chunkFiles.length;
+
+      for (let i = 0; i < totalChunks; i++) {
+        if (clientClosed) break;
+
+        const startSeconds = i * DISK_CHUNK_SECONDS;
+        const endSeconds = startSeconds + DISK_CHUNK_SECONDS;
+        sendEvent('progress', {
+          stage: 'transcribing',
+          chunkIndex: i + 1,
+          totalChunks,
+          startSeconds,
+          progress: computeChunkedTranscriptionProgress({
+            phase: 'transcribing',
+            chunkIndex: i,
+            totalChunks,
+          }),
+          message: `Transcribing chunk ${i + 1}/${totalChunks} (${formatOffsetTag(startSeconds)}–${formatOffsetTag(endSeconds)}) with Gemini...`,
+        });
+
+        const wavPath = path.join(tmpDir, chunkFiles[i]);
+        const wavBase64 = fs.readFileSync(wavPath).toString('base64');
+
+        const segmentText = await transcribeMediaSegment({
+          ai,
+          mediaBase64: wavBase64,
+          mimeType: 'audio/wav',
+          offsetSeconds: startSeconds,
+          filename,
+        });
+
+        if (segmentText) {
+          transcriptParts.push(segmentText);
+          sendEvent('chunk', {
+            chunkIndex: i + 1,
+            totalChunks,
+            startSeconds,
+            progress: computeChunkedTranscriptionProgress({
+              phase: 'transcribing',
+              chunkIndex: i + 1,
+              totalChunks,
+            }),
+            text: segmentText,
+            transcriptSoFar: transcriptParts.join('\n'),
+          });
+        }
+      }
+
+      if (clientClosed) return;
+
+      const fullTranscript = transcriptParts.join('\n').trim();
+      if (!fullTranscript) {
+        sendEvent('error', {
+          error: `No spoken dialogue was detected in "${filename}".`,
+        });
+      } else {
+        sendEvent('complete', {
+          transcript: fullTranscript,
+          totalChunks,
+          progress: computeChunkedTranscriptionProgress({ phase: 'analyzing' }),
+        });
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Failed to extract and transcribe local disk media.';
+      console.error('[POST /api/ai/transcribe-disk]', message);
+      sendEvent('error', { error: message });
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors
+      }
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Viral Shorts Studio server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

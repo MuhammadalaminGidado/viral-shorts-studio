@@ -1,0 +1,211 @@
+export type VideoQuality = '720p' | '1080p' | '2k' | '4k';
+export type ShortRenderQuality = '1080p' | '2k';
+export type BackgroundMode = 'blur' | 'solid' | 'image';
+export type LogoPosition =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-center';
+
+export type AssetCategory = 'logo' | 'overlay' | 'bgImage' | 'hookImage' | 'bgm';
+export type AssetScope = 'project' | 'shared';
+
+export type WorkspaceTab = 'source' | 'analysis' | 'studio' | 'assets' | 'outputs';
+
+export interface SourceVideo {
+  id: string;
+  filename: string;
+  relativePath: string;
+  resolution: string;
+  quality: VideoQuality;
+  durationSeconds: number;
+  durationFormatted: string;
+  sizeMb: number;
+  thumbnailUrl: string;
+  youtubeUrl?: string;
+  origin?: 'youtube' | 'local';
+  localDiskPath?: string;
+  localPreviewUrl?: string;
+  downloadedAt: string;
+}
+
+export interface LocalSourceUploadRequest {
+  file?: File;
+  filename: string;
+  resolution: string;
+  quality: VideoQuality;
+  durationSeconds: number;
+  sizeMb: number;
+  thumbnailDataUrl: string;
+  localDiskPath?: string;
+}
+
+export interface ViralClip {
+  id: string;
+  rank: number;
+  title: string;
+  range: string; // MM:SS-MM:SS
+  duration: number; // 15-55s
+  viralScore: number; // 0-100
+  hookMechanism: string;
+  hookCaption: string; // 3-8 words spoiler-free opening hook
+  transcriptExcerpt?: string;
+}
+
+export interface SrtCue {
+  index: number;
+  startTime: string; // HH:MM:SS,mmm
+  endTime: string; // HH:MM:SS,mmm
+  text: string;
+}
+
+export interface ClipCaptionBundle {
+  clipId: string;
+  range: string;
+  srtContent: string;
+  title: string;
+  description: string;
+  hashtags: string[];
+  updatedAt: string;
+  savedPath?: string;
+}
+
+export interface AssetItem {
+  id: string;
+  name: string;
+  originalFilename: string;
+  category: AssetCategory;
+  scope: AssetScope;
+  relativePath: string; // e.g. assets/logo.png or _shared_assets/channel.png
+  previewUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  durationSeconds?: number;
+  createdAt: string;
+}
+
+export interface TimedOverlay {
+  id: string;
+  assetId: string;
+  path: string;
+  name: string;
+  previewUrl: string;
+  start: number; // seconds
+  end: number; // seconds
+}
+
+export interface RenderConfig {
+  sourceVideoId: string;
+  sourcePath: string;
+  range: string; // MM:SS-MM:SS
+  quality: ShortRenderQuality;
+  hookText: string;
+  introMode: 'timestamp' | 'image';
+  hookAt: string; // MM:SS or seconds string
+  hookImageAssetId?: string;
+  hookImagePath?: string;
+  bgMode: BackgroundMode;
+  bgColor: string;
+  bgImageAssetId?: string;
+  bgImagePath?: string;
+  font: string;
+  fontSize: number;
+  captionMarginTop: number;
+  srtContent: string;
+  logoAssetId?: string;
+  logoPath?: string;
+  logoPos: LogoPosition;
+  logoWidth: number;
+  logoOpacity: number;
+  overlays: TimedOverlay[];
+  bgmAssetId?: string;
+  bgmPath?: string;
+  bgmDb: number;
+  youtubeTitle: string;
+  youtubeDescription: string;
+  hashtags: string[];
+}
+
+export interface RenderJob {
+  id: string;
+  projectId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  progress: number;
+  stage: string;
+  logs: string[];
+  outputClipId?: string;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OutputClip {
+  id: string;
+  filename: string;
+  videoPath: string;
+  thumbnailPath: string;
+  thumbnailUrl: string;
+  videoUrl?: string;
+  resolution: '1080x1920' | '1440x2560';
+  quality: ShortRenderQuality;
+  durationSeconds: number;
+  range: string;
+  hookText: string;
+  youtubeTitle: string;
+  youtubeDescription: string;
+  hashtags: string[];
+  createdAt: string;
+}
+
+export interface ProjectSummary {
+  id: string;
+  slug: string;
+  title: string;
+  youtubeUrl: string;
+  folderPath: string; // ~/Desktop/shorts_projects/<slug>
+  thumbnailUrl: string;
+  sourceResolution: string;
+  clipCount: number;
+  outputCount: number;
+  assetCount: number;
+  updatedAt: string;
+}
+
+export interface ProjectData extends ProjectSummary {
+  transcript: string;
+  sources: SourceVideo[];
+  analyzedClips: ViralClip[];
+  captionsByClip: Record<string, ClipCaptionBundle>;
+  assets: AssetItem[];
+  outputs: OutputClip[];
+  savedRenderConfig: RenderConfig;
+}
+
+export interface DownloadRequest {
+  url: string;
+  quality: VideoQuality;
+  range?: string;
+  output?: string;
+}
+
+export interface CreateProjectRequest {
+  title: string;
+  youtubeUrl: string;
+  slug?: string;
+}
+
+export interface AnalyzeClipsRequest {
+  youtubeUrl?: string;
+  transcript: string;
+  projectTitle?: string;
+}
+
+export interface GenerateCaptionsRequest {
+  clipRange: string;
+  clipTitle: string;
+  hookCaption: string;
+  transcriptContext: string;
+}

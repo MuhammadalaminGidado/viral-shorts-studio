@@ -1,0 +1,734 @@
+import type {
+  AnalyzeClipsRequest,
+  AssetCategory,
+  AssetItem,
+  AssetScope,
+  ClipCaptionBundle,
+  CreateProjectRequest,
+  DownloadRequest,
+  GenerateCaptionsRequest,
+  LocalSourceUploadRequest,
+  ProjectData,
+  ProjectSummary,
+  RenderConfig,
+  RenderJob,
+  SourceVideo,
+  ViralClip,
+} from '../types/studio';
+import { extractMediaForTranscription } from '../utils/audioExtractor';
+import {
+  computeChunkedTranscriptionProgress,
+  type ProgressUpdate,
+} from '../utils/processProgress';
+import { localFileRegistry } from './localFileRegistry';
+import { mockLocalStore } from './mockLocalStore';
+
+export const DEFAULT_LOCAL_API_URL =
+  import.meta.env.VITE_LOCAL_API_URL || 'http://127.0.0.1:8000';
+
+export interface RunnerConfig {
+  mockMode: boolean;
+  localApiUrl: string;
+}
+
+export class ApiRequestError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+  }
+}
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, init);
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`;
+    try {
+      const errBody = (await response.json()) as { error?: string; detail?: string };
+      message = errBody.error || errBody.detail || message;
+    } catch {
+      // Ignore parse error
+    }
+    throw new ApiRequestError(message, response.status);
+  }
+  return (await response.json()) as T;
+}
+
+function uploadFormDataWithProgress<T>(
+  url: string,
+  formData: FormData,
+  onProgress?: (update: ProgressUpdate) => void,
+  label: string = 'Uploading file to local runner...'
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        const pct = Math.min(92, Math.max(5, Math.round((event.loaded / event.total) * 92)));
+        onProgress?.({
+          progress: pct,
+          stage: `${label} (${pct}%)`,
+        });
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          onProgress?.({ progress: 96, stage: 'Processing media & generating thumbnail...' });
+          resolve(JSON.parse(xhr.responseText) as T);
+        } catch {
+          reject(new ApiRequestError('Invalid JSON response from server', xhr.status));
+        }
+        return;
+      }
+
+      let message = `Request failed (${xhr.status})`;
+      try {
+        const errBody = JSON.parse(xhr.responseText) as { error?: string; detail?: string };
+        message = errBody.error || errBody.detail || message;
+      } catch {
+        // Ignore parse error
+      }
+      reject(new ApiRequestError(message, xhr.status));
+    };
+
+    xhr.onerror = () => {
+      reject(new ApiRequestError('Network error while uploading file.', 0));
+    };
+
+    xhr.send(formData);
+  });
+}
+
+function formatOffsetLabel(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export const studioApi = {
+  async listProjects(cfg: RunnerConfig): Promise<ProjectSummary[]> {
+    if (cfg.mockMode) {
+      return mockLocalStore.listProjects();
+    }
+    return fetchJson<ProjectSummary[]>(`${cfg.localApiUrl}/api/projects`);
+  },
+
+  async getProject(id: string, cfg: RunnerConfig): Promise<ProjectData> {
+    if (cfg.mockMode) {
+      const found = mockLocalStore.getProject(id);
+      if (!found) throw new Error(`Project "${id}" not found.`);
+      return found;
+    }
+    return fetchJson<ProjectData>(`${cfg.localApiUrl}/api/projects/${encodeURIComponent(id)}`);
+  },
+
+  async createProject(req: CreateProjectRequest, cfg: RunnerConfig): Promise<ProjectData> {
+    if (cfg.mockMode) {
+      return mockLocalStore.createProject(req);
+    }
+    return fetchJson<ProjectData>(`${cfg.localApiUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+  },
+
+  async downloadVideo(
+    projectId: string,
+    req: DownloadRequest,
+    cfg: RunnerConfig
+  ): Promise<SourceVideo> {
+    if (cfg.mockMode) {
+      await new Promise((r) => setTimeout(r, 450));
+      return mockLocalStore.downloadVideo(projectId, req);
+    }
+    return fetchJson<SourceVideo>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/download`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+      }
+    );
+  },
+
+  async uploadLocalSource(
+    projectId: string,
+    req: LocalSourceUploadRequest,
+    cfg: RunnerConfig,
+    onProgress?: (update: ProgressUpdate) => void
+  ): Promise<SourceVideo> {
+    if (cfg.mockMode) {
+      onProgress?.({ progress: 35, stage: 'Staging source metadata...' });
+      await new Promise((r) => setTimeout(r, 300));
+      onProgress?.({ progress: 85, stage: 'Writing project source entry...' });
+      const video = mockLocalStore.uploadLocalSource(projectId, req);
+      if (req.file) {
+        localFileRegistry.set(video.id, req.file);
+      }
+      onProgress?.({ progress: 100, stage: 'Source video ready' });
+      return video;
+    }
+
+    const cleanDiskPath = req.localDiskPath?.trim();
+    if (cleanDiskPath) {
+      onProgress?.({
+        progress: 40,
+        stage: 'Linking disk file & probing resolution with ffprobe...',
+      });
+      const video = await fetchJson<SourceVideo>(
+        `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/source/link`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            diskPath: cleanDiskPath,
+            filename: req.filename || undefined,
+          }),
+        }
+      );
+      if (req.file) {
+        localFileRegistry.set(video.id, req.file);
+      }
+      onProgress?.({ progress: 100, stage: 'Disk source linked' });
+      return video;
+    }
+
+    if (!req.file) {
+      throw new Error('Select a local video file or provide a Local Disk Path.');
+    }
+
+    const formData = new FormData();
+    formData.append('file', req.file);
+    formData.append('filename', req.filename);
+    formData.append('resolution', req.resolution);
+    formData.append('quality', req.quality);
+    formData.append('durationSeconds', String(req.durationSeconds));
+
+    onProgress?.({ progress: 8, stage: `Uploading ${req.filename} to source/...` });
+    const video = await uploadFormDataWithProgress<SourceVideo>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/source/upload`,
+      formData,
+      onProgress,
+      `Uploading ${req.filename}`
+    );
+    localFileRegistry.set(video.id, req.file);
+    onProgress?.({ progress: 100, stage: 'Source upload complete' });
+    return video;
+  },
+
+  async updateSourceDiskPath(
+    projectId: string,
+    sourceVideoId: string,
+    localDiskPath: string,
+    cfg: RunnerConfig
+  ): Promise<void> {
+    if (cfg.mockMode) {
+      mockLocalStore.updateSourceDiskPath(projectId, sourceVideoId, localDiskPath);
+      return;
+    }
+    await fetchJson<void>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceVideoId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ localDiskPath }),
+      }
+    );
+  },
+
+  async listAssets(
+    projectId: string,
+    cfg: RunnerConfig
+  ): Promise<{ projectAssets: AssetItem[]; sharedAssets: AssetItem[] }> {
+    if (cfg.mockMode) {
+      return mockLocalStore.listAssets(projectId);
+    }
+    return fetchJson<{ projectAssets: AssetItem[]; sharedAssets: AssetItem[] }>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/assets`
+    );
+  },
+
+  async uploadAsset(
+    projectId: string,
+    payload: {
+      file: File;
+      name: string;
+      category: AssetCategory;
+      scope: AssetScope;
+      previewDataUrl: string;
+    },
+    cfg: RunnerConfig,
+    onProgress?: (update: ProgressUpdate) => void
+  ): Promise<AssetItem> {
+    if (cfg.mockMode) {
+      onProgress?.({ progress: 40, stage: `Preparing ${payload.file.name}...` });
+      await new Promise((r) => setTimeout(r, 250));
+      onProgress?.({ progress: 85, stage: 'Saving asset metadata & thumbnail...' });
+      const item = mockLocalStore.uploadAsset(projectId, {
+        name: payload.name,
+        originalFilename: payload.file.name,
+        category: payload.category,
+        scope: payload.scope,
+        previewUrl: payload.previewDataUrl,
+        mimeType: payload.file.type || 'application/octet-stream',
+        sizeBytes: payload.file.size,
+      });
+      onProgress?.({ progress: 100, stage: 'Asset uploaded' });
+      return item;
+    }
+
+    const formData = new FormData();
+    formData.append('file', payload.file);
+    formData.append('name', payload.name);
+    formData.append('category', payload.category);
+    formData.append('scope', payload.scope);
+
+    onProgress?.({ progress: 8, stage: `Uploading ${payload.file.name}...` });
+    const item = await uploadFormDataWithProgress<AssetItem>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/assets`,
+      formData,
+      onProgress,
+      `Uploading ${payload.file.name}`
+    );
+    onProgress?.({ progress: 100, stage: 'Asset uploaded' });
+    return item;
+  },
+
+  async deleteAsset(projectId: string, assetId: string, cfg: RunnerConfig): Promise<void> {
+    if (cfg.mockMode) {
+      mockLocalStore.deleteAsset(projectId, assetId);
+      return;
+    }
+    await fetchJson<void>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  async saveCaptions(
+    projectId: string,
+    bundle: ClipCaptionBundle,
+    cfg: RunnerConfig
+  ): Promise<ClipCaptionBundle> {
+    if (cfg.mockMode) {
+      return mockLocalStore.saveCaptions(projectId, bundle);
+    }
+    return fetchJson<ClipCaptionBundle>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/captions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bundle),
+      }
+    );
+  },
+
+  async saveProjectAnalysis(
+    projectId: string,
+    transcript: string,
+    clips: ViralClip[],
+    cfg: RunnerConfig
+  ): Promise<void> {
+    if (cfg.mockMode) {
+      mockLocalStore.updateProjectData(projectId, (p) => ({
+        ...p,
+        transcript,
+        analyzedClips: clips,
+      }));
+      return;
+    }
+    try {
+      await fetchJson<{ ok: boolean }>(
+        `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/analysis`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transcript, analyzedClips: clips }),
+        }
+      );
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 404 && err.message === 'Not Found') {
+        return;
+      }
+      throw err;
+    }
+  },
+
+  async saveRenderConfig(
+    projectId: string,
+    config: RenderConfig,
+    cfg: RunnerConfig
+  ): Promise<void> {
+    if (cfg.mockMode) {
+      mockLocalStore.updateProjectData(projectId, (p) => ({
+        ...p,
+        savedRenderConfig: config,
+      }));
+      return;
+    }
+    try {
+      await fetchJson<{ ok: boolean }>(
+        `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/render-config`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(config),
+        }
+      );
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 404 && err.message === 'Not Found') {
+        return;
+      }
+      throw err;
+    }
+  },
+
+  async startRender(
+    projectId: string,
+    config: RenderConfig,
+    cfg: RunnerConfig
+  ): Promise<RenderJob> {
+    if (cfg.mockMode) {
+      return mockLocalStore.startRender(projectId, config);
+    }
+    return fetchJson<RenderJob>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/render`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(config),
+      }
+    );
+  },
+
+  async getJob(jobId: string, cfg: RunnerConfig): Promise<RenderJob> {
+    if (cfg.mockMode) {
+      const job = mockLocalStore.getJob(jobId);
+      if (!job) throw new Error(`Render job "${jobId}" not found.`);
+      return job;
+    }
+    return fetchJson<RenderJob>(`${cfg.localApiUrl}/api/jobs/${encodeURIComponent(jobId)}`);
+  },
+
+  // Server-side Gemini AI endpoints (always served by Express /api/ai/*)
+  async analyzeViralClips(req: AnalyzeClipsRequest): Promise<{ clips: ViralClip[] }> {
+    return fetchJson<{ clips: ViralClip[] }>('/api/ai/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+  },
+
+  async transcribeMediaChunk(req: {
+    mediaBase64: string;
+    mimeType: string;
+    offsetSeconds: number;
+    filename?: string;
+  }): Promise<{ transcript: string }> {
+    return fetchJson<{ transcript: string }>('/api/ai/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+  },
+
+  async transcribeLocalVideoFile(
+    file: File,
+    onProgress?: (update: ProgressUpdate) => void,
+    onTranscriptUpdate?: (partialTranscript: string) => void
+  ): Promise<string> {
+    onProgress?.({
+      progress: computeChunkedTranscriptionProgress({ phase: 'extracting' }),
+      stage: '1. Extracting compact 16 kHz audio track...',
+    });
+    const extraction = await extractMediaForTranscription(file);
+
+    const parts: string[] = [];
+    const total = extraction.chunks.length;
+    for (let i = 0; i < total; i++) {
+      const chunk = extraction.chunks[i];
+      onProgress?.({
+        progress: computeChunkedTranscriptionProgress({
+          phase: 'transcribing',
+          chunkIndex: i,
+          totalChunks: total,
+        }),
+        stage:
+          total > 1
+            ? `2. Transcribing audio chunk ${i + 1}/${total} with Gemini...`
+            : '2. Transcribing audio with Gemini...',
+      });
+      const { transcript } = await this.transcribeMediaChunk({
+        mediaBase64: chunk.base64,
+        mimeType: chunk.mimeType,
+        offsetSeconds: chunk.startSeconds,
+        filename: file.name,
+      });
+      if (transcript.trim()) {
+        parts.push(transcript.trim());
+        onTranscriptUpdate?.(parts.join('\n'));
+      }
+      onProgress?.({
+        progress: computeChunkedTranscriptionProgress({
+          phase: 'transcribing',
+          chunkIndex: i + 1,
+          totalChunks: total,
+        }),
+        stage:
+          total > 1
+            ? `2. Completed audio chunk ${i + 1}/${total}`
+            : '2. Audio transcription complete',
+      });
+    }
+
+    const combined = parts.join('\n').trim();
+    if (!combined) {
+      throw new Error(
+        `No spoken dialogue was detected in "${file.name}". Verify the audio track or paste a transcript manually.`
+      );
+    }
+    return combined;
+  },
+
+  async transcribeLocalDiskPath(
+    diskPath: string,
+    onProgress?: (update: ProgressUpdate) => void,
+    onTranscriptUpdate?: (partialTranscript: string) => void
+  ): Promise<string> {
+    onProgress?.({
+      progress: computeChunkedTranscriptionProgress({ phase: 'extracting' }),
+      stage: '1. Connecting to local ffmpeg audio extractor...',
+    });
+
+    const response = await fetch('/api/ai/transcribe-disk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ diskPath }),
+    });
+
+    if (!response.ok) {
+      let message = `Disk transcription failed (${response.status})`;
+      try {
+        const errBody = (await response.json()) as { error?: string };
+        message = errBody.error || message;
+      } catch {
+        // Ignore parse error
+      }
+      throw new Error(message);
+    }
+
+    if (!response.body) {
+      throw new Error('Server did not return a transcription progress stream.');
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalTranscript = '';
+
+    const processEventBlock = (block: string) => {
+      const lines = block.split('\n');
+      let eventType = 'message';
+      const dataLines: string[] = [];
+
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventType = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+
+      if (dataLines.length === 0) return;
+      const payload = JSON.parse(dataLines.join('\n')) as {
+        message?: string;
+        progress?: number;
+        chunkIndex?: number;
+        totalChunks?: number;
+        transcriptSoFar?: string;
+        transcript?: string;
+        error?: string;
+      };
+
+      if (eventType === 'progress' && payload.message) {
+        const pct =
+          typeof payload.progress === 'number'
+            ? payload.progress
+            : computeChunkedTranscriptionProgress({
+                phase: payload.totalChunks ? 'transcribing' : 'extracting',
+                chunkIndex: Math.max(0, (payload.chunkIndex ?? 1) - 1),
+                totalChunks: payload.totalChunks,
+              });
+        onProgress?.({ progress: pct, stage: payload.message });
+      } else if (eventType === 'chunk' && payload.transcriptSoFar) {
+        onTranscriptUpdate?.(payload.transcriptSoFar);
+        if (typeof payload.progress === 'number') {
+          onProgress?.({
+            progress: payload.progress,
+            stage: `Transcribed chunk ${payload.chunkIndex ?? ''}/${payload.totalChunks ?? ''}`.trim(),
+          });
+        }
+      } else if (eventType === 'complete' && payload.transcript) {
+        finalTranscript = payload.transcript;
+        onTranscriptUpdate?.(payload.transcript);
+        if (typeof payload.progress === 'number') {
+          onProgress?.({
+            progress: payload.progress,
+            stage: 'Audio transcription finished',
+          });
+        }
+      } else if (eventType === 'error') {
+        throw new Error(payload.error || 'Disk audio transcription failed.');
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const block = buffer.slice(0, boundary).trim();
+        buffer = buffer.slice(boundary + 2);
+        if (block) {
+          processEventBlock(block);
+        }
+        boundary = buffer.indexOf('\n\n');
+      }
+    }
+
+    if (buffer.trim()) {
+      processEventBlock(buffer.trim());
+    }
+
+    if (!finalTranscript.trim()) {
+      throw new Error('Transcription completed without returning dialogue lines.');
+    }
+
+    return finalTranscript.trim();
+  },
+
+  async transcribeViaLocalRunner(params: {
+    projectId: string;
+    sourceVideoId?: string;
+    diskPath?: string;
+    cfg: RunnerConfig;
+    onProgress?: (update: ProgressUpdate) => void;
+    onTranscriptUpdate?: (partialTranscript: string) => void;
+  }): Promise<string> {
+    const { projectId, sourceVideoId, diskPath, cfg, onProgress, onTranscriptUpdate } = params;
+    onProgress?.({
+      progress: computeChunkedTranscriptionProgress({ phase: 'extracting' }),
+      stage: '1. Extracting 16 kHz mono WAV chunks via local Python ffmpeg runner...',
+    });
+
+    const session = await fetchJson<{
+      sessionId: string;
+      filename: string;
+      totalChunks: number;
+      chunkDurationSeconds: number;
+    }>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/audio-chunks`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceVideoId: sourceVideoId || undefined,
+          diskPath: diskPath?.trim() || undefined,
+        }),
+      }
+    );
+
+    const parts: string[] = [];
+    try {
+      for (let i = 0; i < session.totalChunks; i++) {
+        const startSec = i * (session.chunkDurationSeconds || 180);
+        const endSec = startSec + (session.chunkDurationSeconds || 180);
+        onProgress?.({
+          progress: computeChunkedTranscriptionProgress({
+            phase: 'transcribing',
+            chunkIndex: i,
+            totalChunks: session.totalChunks,
+          }),
+          stage:
+            session.totalChunks > 1
+              ? `2. Transcribing audio chunk ${i + 1}/${session.totalChunks} (${formatOffsetLabel(startSec)}–${formatOffsetLabel(endSec)}) with Gemini...`
+              : '2. Transcribing extracted audio with Gemini...',
+        });
+
+        const chunk = await fetchJson<{
+          index: number;
+          startSeconds: number;
+          mimeType: string;
+          filename: string;
+          base64: string;
+        }>(`${cfg.localApiUrl}/api/audio-chunks/${encodeURIComponent(session.sessionId)}/${i}`);
+
+        const { transcript } = await this.transcribeMediaChunk({
+          mediaBase64: chunk.base64,
+          mimeType: chunk.mimeType,
+          offsetSeconds: chunk.startSeconds,
+          filename: chunk.filename,
+        });
+
+        if (transcript.trim()) {
+          parts.push(transcript.trim());
+          onTranscriptUpdate?.(parts.join('\n'));
+        }
+
+        onProgress?.({
+          progress: computeChunkedTranscriptionProgress({
+            phase: 'transcribing',
+            chunkIndex: i + 1,
+            totalChunks: session.totalChunks,
+          }),
+          stage:
+            session.totalChunks > 1
+              ? `2. Completed chunk ${i + 1}/${session.totalChunks}`
+              : '2. Audio transcription complete',
+        });
+      }
+    } finally {
+      void fetch(
+        `${cfg.localApiUrl}/api/audio-chunks/${encodeURIComponent(session.sessionId)}`,
+        { method: 'DELETE' }
+      ).catch(() => {
+        // Ignore cleanup failures on unload
+      });
+    }
+
+    const combined = parts.join('\n').trim();
+    if (!combined) {
+      throw new Error(
+        `No spoken dialogue was detected in "${session.filename}". Verify the audio track or paste a transcript manually.`
+      );
+    }
+    return combined;
+  },
+
+  async generateCaptions(req: GenerateCaptionsRequest): Promise<{
+    srtContent: string;
+    title: string;
+    description: string;
+    hashtags: string[];
+  }> {
+    return fetchJson<{
+      srtContent: string;
+      title: string;
+      description: string;
+      hashtags: string[];
+    }>('/api/ai/captions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+  },
+};

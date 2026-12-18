@@ -1,0 +1,8 @@
+{
+  "name": "Viral Shorts Studio",
+  "description": "Local-first dark-mode studio for turning long-form YouTube videos into high-retention 9:16 vertical YouTube Shorts with per-video project folders, Gemini viral analysis, and synced SRT captions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

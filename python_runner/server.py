@@ -1,0 +1,1238 @@
+#!/usr/bin/env python3
+import base64
+import json
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+PROJECTS_ROOT = Path.home() / "Desktop" / "shorts_projects"
+SHARED_ASSETS_DIR = PROJECTS_ROOT / "_shared_assets"
+SCRIPTS_DIR = Path(__file__).resolve().parent
+CHUNK_SECONDS = 180
+
+ALLOWED_MEDIA_EXTENSIONS = {
+    ".mp4",
+    ".mov",
+    ".mkv",
+    ".webm",
+    ".m4v",
+    ".mp3",
+    ".wav",
+    ".m4a",
+    ".aac",
+    ".ogg",
+    ".flac",
+}
+
+PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
+SHARED_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="Viral Shorts Studio Local API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount("/files", StaticFiles(directory=str(PROJECTS_ROOT)), name="files")
+
+JOBS: dict[str, dict[str, Any]] = {}
+JOBS_LOCK = threading.Lock()
+
+AUDIO_SESSIONS: dict[str, dict[str, Any]] = {}
+AUDIO_SESSIONS_LOCK = threading.Lock()
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def slugify(text: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", text.strip().lower()).strip("-")
+    return slug[:60] or "project"
+
+
+def format_duration(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+
+def quality_from_height(height: int | None) -> str:
+    if not height:
+        return "1080p"
+    if height >= 2000:
+        return "4k"
+    if height >= 1400:
+        return "2k"
+    if height >= 1000:
+        return "1080p"
+    return "720p"
+
+
+def parse_to_seconds(ts: str) -> float:
+    parts = [float(p) for p in ts.strip().replace(",", ".").split(":")]
+    if len(parts) == 1:
+        return parts[0]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    return parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def to_relative_range(requested_range: str, section_range: str) -> str:
+    req_start, req_end = [parse_to_seconds(x) for x in requested_range.split("-", 1)]
+    sec_start, _ = [parse_to_seconds(x) for x in section_range.split("-", 1)]
+    rel_start = max(0.0, req_start - sec_start)
+    rel_end = max(rel_start + 0.1, req_end - sec_start)
+    return f"{rel_start:.2f}-{rel_end:.2f}"
+
+
+def get_allowed_media_roots() -> list[Path]:
+    env_roots = os.environ.get("LOCAL_MEDIA_ROOTS", "").strip()
+    if env_roots:
+        roots = [
+            Path(entry.strip().strip('"').strip("'")).expanduser().resolve()
+            for entry in env_roots.split(",")
+            if entry.strip()
+        ]
+        if roots:
+            return roots
+
+    home = Path.home()
+    return [
+        (home / "Desktop").resolve(),
+        (home / "Downloads").resolve(),
+        (home / "Movies").resolve(),
+        (home / "Videos").resolve(),
+        (home / "Documents").resolve(),
+        PROJECTS_ROOT.resolve(),
+        SCRIPTS_DIR.resolve(),
+    ]
+
+
+def resolve_allowed_media_path(raw_path: str) -> Path:
+    cleaned = raw_path.strip().strip('"').strip("'")
+    if not cleaned or "\0" in cleaned:
+        raise HTTPException(status_code=400, detail="Valid local disk path is required.")
+
+    candidate = Path(cleaned).expanduser()
+    if not candidate.is_absolute():
+        raise HTTPException(
+            status_code=400,
+            detail="Local disk path must be an absolute path (for example ~/Desktop/clipping_content/video.mp4).",
+        )
+
+    resolved = candidate.resolve()
+    if resolved.suffix.lower() not in ALLOWED_MEDIA_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported media file extension '{resolved.suffix or 'none'}'.",
+        )
+
+    allowed_roots = get_allowed_media_roots()
+    if not any(resolved == root or resolved.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(
+            status_code=403,
+            detail="Local disk path must be inside Desktop, Downloads, Movies, Videos, Documents, or shorts_projects (or set LOCAL_MEDIA_ROOTS).",
+        )
+
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail=f"Media file not found on disk: {resolved}")
+
+    return resolved
+
+
+def resolve_project_dir(project_id: str, create: bool = False) -> Path:
+    safe_id = slugify(project_id)
+    pdir = (PROJECTS_ROOT / safe_id).resolve()
+    if not pdir.is_relative_to(PROJECTS_ROOT.resolve()):
+        raise HTTPException(status_code=400, detail="Invalid project identifier.")
+    if create:
+        for sub in ("source", "assets", "captions", "output"):
+            (pdir / sub).mkdir(parents=True, exist_ok=True)
+    elif not pdir.is_dir():
+        raise HTTPException(status_code=404, detail=f'Project "{project_id}" not found.')
+    return pdir
+
+
+def ensure_project(project_id: str) -> Path:
+    return resolve_project_dir(project_id, create=True)
+
+
+def read_meta(pdir: Path) -> dict[str, Any]:
+    meta_file = pdir / "project.json"
+    if meta_file.is_file():
+        try:
+            return json.loads(meta_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
+    return {
+        "id": pdir.name,
+        "slug": pdir.name,
+        "title": pdir.name.replace("-", " ").title(),
+        "youtubeUrl": "",
+        "transcript": "",
+        "analyzedClips": [],
+        "captionsByClip": {},
+        "assetMeta": {},
+        "sourceMeta": {},
+        "outputsMeta": {},
+        "updatedAt": now_iso(),
+    }
+
+
+def write_meta(pdir: Path, meta: dict[str, Any]) -> None:
+    meta["updatedAt"] = now_iso()
+    (pdir / "project.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+
+def probe_media(path: Path) -> dict[str, Any]:
+    if not shutil.which("ffprobe") or not path.is_file():
+        return {}
+    res = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height:format=duration",
+            "-of",
+            "json",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return {}
+    try:
+        data = json.loads(res.stdout)
+        stream = (data.get("streams") or [{}])[0]
+        fmt = data.get("format") or {}
+        return {
+            "width": stream.get("width"),
+            "height": stream.get("height"),
+            "duration": float(fmt["duration"]) if fmt.get("duration") else 0.0,
+        }
+    except (ValueError, KeyError, IndexError):
+        return {}
+
+
+def create_image_thumb(original: Path) -> Path | None:
+    if original.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+        return None
+    if not shutil.which("ffmpeg"):
+        return None
+    thumb = original.with_name(f"{original.stem}_thumb.jpg")
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(original),
+            "-vf",
+            "scale='min(320,iw)':-1",
+            "-q:v",
+            "4",
+            str(thumb),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return thumb if thumb.is_file() else None
+
+
+def create_video_thumb(video: Path, thumb: Path) -> Path | None:
+    if not shutil.which("ffmpeg") or not video.is_file():
+        return None
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            "1.0",
+            "-i",
+            str(video),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale='min(480,iw)':-1",
+            "-q:v",
+            "4",
+            str(thumb),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return thumb if thumb.is_file() else None
+
+
+def default_render_config(source: dict[str, Any] | None) -> dict[str, Any]:
+    return {
+        "sourceVideoId": source["id"] if source else "",
+        "sourcePath": source["relativePath"] if source else "",
+        "range": "00:00-00:30",
+        "quality": "1080p",
+        "hookText": "",
+        "introMode": "timestamp",
+        "hookAt": "00:05",
+        "bgMode": "blur",
+        "bgColor": "#0B0F19",
+        "font": "Helvetica Neue",
+        "fontSize": 18,
+        "captionMarginTop": 120,
+        "srtContent": "",
+        "logoPos": "bottom-center",
+        "logoWidth": 260,
+        "logoOpacity": 0.95,
+        "overlays": [],
+        "bgmDb": -21,
+        "youtubeTitle": "",
+        "youtubeDescription": "",
+        "hashtags": ["#Shorts"],
+    }
+
+
+def build_sources_list(pdir: Path, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    source_dir = pdir / "source"
+    if not source_dir.is_dir():
+        return []
+    sources: list[dict[str, Any]] = []
+    source_meta = meta.get("source") or {}
+    per_file_meta = meta.get("sourceMeta") or {}
+    for f in sorted(source_dir.iterdir()):
+        if not f.is_file() or f.suffix.lower() not in ALLOWED_MEDIA_EXTENSIONS:
+            continue
+        thumb = source_dir / f"{f.stem}_thumb.jpg"
+        if not thumb.is_file() and f.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm", ".m4v"}:
+            create_video_thumb(f, thumb)
+        info = probe_media(f)
+        w = info.get("width") or 1920
+        h = info.get("height") or 1080
+        dur = float(info.get("duration") or 0.0)
+        fmeta = per_file_meta.get(f.name) or {}
+        yt_url = meta.get("youtubeUrl") or meta.get("url") or source_meta.get("url") or ""
+        origin = fmeta.get("origin") or ("youtube" if yt_url and not f.is_symlink() else "local")
+        disk_path = fmeta.get("localDiskPath") or str(f.resolve())
+        sources.append(
+            {
+                "id": f.name,
+                "filename": f.name,
+                "relativePath": f"source/{f.name}",
+                "resolution": f"{w}x{h}",
+                "quality": quality_from_height(h),
+                "durationSeconds": round(dur, 2),
+                "durationFormatted": format_duration(dur),
+                "sizeMb": round(f.stat().st_size / (1024 * 1024), 2),
+                "thumbnailUrl": f"/files/{pdir.name}/source/{thumb.name}" if thumb.is_file() else "",
+                "youtubeUrl": yt_url,
+                "origin": origin,
+                "localDiskPath": disk_path,
+                "downloadedAt": datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(),
+            }
+        )
+    return sources
+
+
+def guess_asset_category(name: str, mime: str) -> str:
+    lower = name.lower()
+    if mime.startswith("audio/") or Path(name).suffix.lower() in {".mp3", ".wav", ".m4a"}:
+        return "bgm"
+    if "logo" in lower:
+        return "logo"
+    if "bg" in lower or "background" in lower:
+        return "bgImage"
+    if "hook" in lower or "thumb" in lower:
+        return "hookImage"
+    return "overlay"
+
+
+def build_assets_list(
+    folder: Path,
+    scope: Literal["project", "shared"],
+    project_rel: str,
+    meta_map: dict[str, Any],
+) -> list[dict[str, Any]]:
+    if not folder.is_dir():
+        return []
+    items: list[dict[str, Any]] = []
+    for f in sorted(folder.iterdir()):
+        if not f.is_file() or f.name.startswith(".") or f.name.endswith("_thumb.jpg"):
+            continue
+        mime = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        thumb = folder / f"{f.stem}_thumb.jpg"
+        saved = meta_map.get(f.name) or {}
+        rel_path = f"_shared_assets/{f.name}" if scope == "shared" else f"assets/{f.name}"
+        file_url = f"/files/_shared_assets/{f.name}" if scope == "shared" else f"/files/{project_rel}/assets/{f.name}"
+        thumb_url = (
+            f"/files/_shared_assets/{thumb.name}"
+            if (scope == "shared" and thumb.is_file())
+            else (f"/files/{project_rel}/assets/{thumb.name}" if thumb.is_file() else file_url)
+        )
+        items.append(
+            {
+                "id": f.name,
+                "name": saved.get("name") or f.stem,
+                "originalFilename": f.name,
+                "category": saved.get("category") or guess_asset_category(f.name, mime),
+                "scope": scope,
+                "relativePath": rel_path,
+                "previewUrl": thumb_url,
+                "mimeType": mime,
+                "sizeBytes": f.stat().st_size,
+                "width": saved.get("width"),
+                "height": saved.get("height"),
+                "durationSeconds": saved.get("durationSeconds"),
+                "createdAt": saved.get("createdAt")
+                or datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(),
+            }
+        )
+    return items
+
+
+def build_outputs_list(pdir: Path, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    out_dir = pdir / "output"
+    if not out_dir.is_dir():
+        return []
+    outputs_meta = meta.get("outputsMeta") or {}
+    items: list[dict[str, Any]] = []
+    for f in sorted(out_dir.iterdir()):
+        if not f.is_file() or f.suffix.lower() != ".mp4":
+            continue
+        thumb = out_dir / f"{f.stem}_thumbnail.jpg"
+        if not thumb.is_file():
+            create_video_thumb(f, thumb)
+        info = probe_media(f)
+        w = info.get("width") or 1080
+        h = info.get("height") or 1920
+        is_2k = w >= 1440 or h >= 2560
+        saved = outputs_meta.get(f.name) or {}
+        items.append(
+            {
+                "id": f.name,
+                "filename": f.name,
+                "videoPath": f"output/{f.name}",
+                "thumbnailPath": f"output/{thumb.name}" if thumb.is_file() else "",
+                "thumbnailUrl": f"/files/{pdir.name}/output/{thumb.name}" if thumb.is_file() else "",
+                "videoUrl": f"/files/{pdir.name}/output/{f.name}",
+                "resolution": "1440x2560" if is_2k else "1080x1920",
+                "quality": "2k" if is_2k else "1080p",
+                "durationSeconds": round(float(info.get("duration") or 0.0), 2),
+                "range": saved.get("range", ""),
+                "hookText": saved.get("hookText", ""),
+                "youtubeTitle": saved.get("youtubeTitle", f.stem.replace("_", " ")),
+                "youtubeDescription": saved.get("youtubeDescription", ""),
+                "hashtags": saved.get("hashtags", ["#Shorts"]),
+                "createdAt": saved.get("createdAt")
+                or datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(),
+            }
+        )
+    return items
+
+
+def build_project_summary(pdir: Path) -> dict[str, Any]:
+    meta = read_meta(pdir)
+    sources = build_sources_list(pdir, meta)
+    outputs = build_outputs_list(pdir, meta)
+    proj_assets = build_assets_list(pdir / "assets", "project", pdir.name, meta.get("assetMeta") or {})
+    thumb_url = (
+        (outputs[0]["thumbnailUrl"] if outputs and outputs[0]["thumbnailUrl"] else "")
+        or (sources[0]["thumbnailUrl"] if sources and sources[0]["thumbnailUrl"] else "")
+    )
+    return {
+        "id": pdir.name,
+        "slug": pdir.name,
+        "title": meta.get("title") or pdir.name.replace("-", " ").title(),
+        "youtubeUrl": meta.get("youtubeUrl") or meta.get("url") or "",
+        "folderPath": str(pdir),
+        "thumbnailUrl": thumb_url,
+        "sourceResolution": sources[0]["resolution"] if sources else "",
+        "clipCount": len(meta.get("analyzedClips") or []),
+        "outputCount": len(outputs),
+        "assetCount": len(proj_assets),
+        "updatedAt": meta.get("updatedAt") or now_iso(),
+    }
+
+
+def build_project_data(pdir: Path) -> dict[str, Any]:
+    meta = read_meta(pdir)
+    summary = build_project_summary(pdir)
+    sources = build_sources_list(pdir, meta)
+    proj_assets = build_assets_list(pdir / "assets", "project", pdir.name, meta.get("assetMeta") or {})
+    shared_assets = build_assets_list(SHARED_ASSETS_DIR, "shared", "_shared_assets", {})
+    outputs = build_outputs_list(pdir, meta)
+    return {
+        **summary,
+        "transcript": meta.get("transcript") or "",
+        "sources": sources,
+        "analyzedClips": meta.get("analyzedClips") or [],
+        "captionsByClip": meta.get("captionsByClip") or {},
+        "assets": [*proj_assets, *shared_assets],
+        "outputs": outputs,
+        "savedRenderConfig": meta.get("savedRenderConfig") or default_render_config(sources[0] if sources else None),
+    }
+
+
+def resolve_asset_file(pdir: Path, rel_or_name: str | None) -> Path | None:
+    if not rel_or_name:
+        return None
+    if rel_or_name.startswith("_shared_assets/"):
+        candidate = SHARED_ASSETS_DIR / Path(rel_or_name).name
+        return candidate if candidate.is_file() else None
+    candidate = pdir / "assets" / Path(rel_or_name).name
+    if candidate.is_file():
+        return candidate
+    shared_candidate = SHARED_ASSETS_DIR / Path(rel_or_name).name
+    if shared_candidate.is_file():
+        return shared_candidate
+    return None
+
+
+def update_job(job_id: str, **fields: Any) -> None:
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            JOBS[job_id].update(fields)
+            JOBS[job_id]["updatedAt"] = now_iso()
+
+
+def run_render_job(
+    job_id: str,
+    pdir: Path,
+    cmd: list[str],
+    output_filename: str,
+    output_meta: dict[str, Any],
+) -> None:
+    update_job(job_id, status="running", progress=15, stage="Rendering Short with FFmpeg...")
+    logs: list[str] = []
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            text = line.rstrip()
+            if text:
+                logs.append(text)
+                with JOBS_LOCK:
+                    JOBS[job_id]["logs"] = logs[-60:]
+                    JOBS[job_id]["updatedAt"] = now_iso()
+        proc.wait()
+        if proc.returncode != 0:
+            raise RuntimeError(f"build_short.py exited with code {proc.returncode}")
+
+        meta = read_meta(pdir)
+        outputs_meta = meta.setdefault("outputsMeta", {})
+        outputs_meta[output_filename] = output_meta
+        write_meta(pdir, meta)
+
+        update_job(
+            job_id,
+            status="completed",
+            progress=100,
+            stage="Completed",
+            outputClipId=output_filename,
+        )
+    except Exception as exc:
+        update_job(job_id, status="failed", stage="Failed", error=str(exc))
+
+
+# ---------- Request Models matching src/types/studio.ts ----------
+class CreateProjectRequest(BaseModel):
+    title: str
+    youtubeUrl: str = ""
+    slug: str | None = None
+
+
+class DownloadRequest(BaseModel):
+    url: str
+    quality: Literal["720p", "1080p", "2k", "4k"] = "2k"
+    range: str | None = None
+    output: str | None = None
+
+
+class LinkLocalSourceRequest(BaseModel):
+    diskPath: str
+    filename: str | None = None
+    copyToProject: bool = False
+
+
+class UpdateSourceDiskPathRequest(BaseModel):
+    localDiskPath: str = ""
+
+
+class SaveAnalysisRequest(BaseModel):
+    transcript: str = ""
+    analyzedClips: list[dict[str, Any]] = []
+
+
+class AudioChunksRequest(BaseModel):
+    sourceVideoId: str | None = None
+    diskPath: str | None = None
+
+
+class ClipCaptionBundleReq(BaseModel):
+    clipId: str
+    range: str
+    srtContent: str
+    title: str = ""
+    description: str = ""
+    hashtags: list[str] = []
+    updatedAt: str | None = None
+    savedPath: str | None = None
+
+
+class TimedOverlayReq(BaseModel):
+    id: str = ""
+    assetId: str = ""
+    path: str = ""
+    name: str = ""
+    previewUrl: str = ""
+    start: float
+    end: float
+
+
+class RenderConfigReq(BaseModel):
+    sourceVideoId: str
+    sourcePath: str = ""
+    range: str
+    quality: Literal["1080p", "2k"] = "1080p"
+    hookText: str = ""
+    introMode: Literal["timestamp", "image"] = "timestamp"
+    hookAt: str = ""
+    hookImageAssetId: str | None = None
+    hookImagePath: str | None = None
+    bgMode: Literal["blur", "solid", "image"] = "blur"
+    bgColor: str = "#0B0F19"
+    bgImageAssetId: str | None = None
+    bgImagePath: str | None = None
+    font: str = "Helvetica Neue"
+    fontSize: int = 18
+    captionMarginTop: int = 120
+    srtContent: str = ""
+    logoAssetId: str | None = None
+    logoPath: str | None = None
+    logoPos: Literal["top-left", "top-center", "top-right", "bottom-left", "bottom-center"] = "bottom-center"
+    logoWidth: int = 260
+    logoOpacity: float = 0.95
+    overlays: list[TimedOverlayReq] = []
+    bgmAssetId: str | None = None
+    bgmPath: str | None = None
+    bgmDb: float = -21.0
+    youtubeTitle: str = ""
+    youtubeDescription: str = ""
+    hashtags: list[str] = []
+
+
+# ---------- Endpoints ----------
+@app.get("/api/projects")
+def list_projects() -> list[dict[str, Any]]:
+    projects: list[dict[str, Any]] = []
+    for entry in sorted(PROJECTS_ROOT.iterdir()):
+        if not entry.is_dir() or entry.name.startswith("_") or entry.name.startswith("."):
+            continue
+        projects.append(build_project_summary(entry))
+    return projects
+
+
+@app.post("/api/projects")
+def create_project(req: CreateProjectRequest) -> dict[str, Any]:
+    slug = slugify(req.slug or req.title)
+    pdir = ensure_project(slug)
+    meta = read_meta(pdir)
+    meta["id"] = slug
+    meta["slug"] = slug
+    meta["title"] = req.title
+    meta["youtubeUrl"] = req.youtubeUrl
+    meta.setdefault("transcript", "")
+    meta.setdefault("analyzedClips", [])
+    meta.setdefault("captionsByClip", {})
+    write_meta(pdir, meta)
+    return build_project_data(pdir)
+
+
+@app.get("/api/projects/{project_id}")
+def get_project(project_id: str) -> dict[str, Any]:
+    pdir = resolve_project_dir(project_id)
+    return build_project_data(pdir)
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: str) -> dict[str, str]:
+    pdir = resolve_project_dir(project_id)
+    shutil.rmtree(pdir)
+    return {"deleted": pdir.name}
+
+
+@app.post("/api/projects/{project_id}/download")
+def download_video(project_id: str, req: DownloadRequest) -> dict[str, Any]:
+    pdir = ensure_project(project_id)
+    cmd = [
+        "python3",
+        str(SCRIPTS_DIR / "download_video.py"),
+        req.url,
+        "--project",
+        project_id,
+        "--quality",
+        req.quality,
+    ]
+    if req.range:
+        cmd.extend(["--range", req.range])
+    if req.output:
+        cmd.extend(["--output", req.output])
+
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "download_video.py failed").strip()
+        raise HTTPException(status_code=500, detail=detail)
+
+    meta = read_meta(pdir)
+    meta["youtubeUrl"] = req.url
+    write_meta(pdir, meta)
+
+    sources = build_sources_list(pdir, meta)
+    if not sources:
+        raise HTTPException(status_code=500, detail="Download completed but no video file was found in source/.")
+
+    target_name = (meta.get("source") or {}).get("filename")
+    for src in sources:
+        if target_name and src["filename"] == target_name:
+            return src
+    return sources[-1]
+
+
+@app.post("/api/projects/{project_id}/source/upload")
+async def upload_source_video(
+    project_id: str,
+    file: UploadFile = File(...),
+    localDiskPath: str = Form(""),
+) -> dict[str, Any]:
+    pdir = ensure_project(project_id)
+    source_dir = pdir / "source"
+    source_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_name = Path(file.filename or "source.mp4").name
+    dest = source_dir / safe_name
+    with dest.open("wb") as out:
+        shutil.copyfileobj(file.file, out)
+
+    thumb = source_dir / f"{dest.stem}_thumb.jpg"
+    create_video_thumb(dest, thumb)
+    info = probe_media(dest)
+    w = info.get("width") or 1920
+    h = info.get("height") or 1080
+    dur = float(info.get("duration") or 0.0)
+
+    meta = read_meta(pdir)
+    resolved_disk_path = localDiskPath.strip() or str(dest.resolve())
+    meta["source"] = {
+        "filename": safe_name,
+        "path": str(dest),
+        "is_trimmed": False,
+        "section_range": None,
+        "width": w,
+        "height": h,
+        "duration": dur,
+    }
+    meta.setdefault("sourceMeta", {})[safe_name] = {
+        "origin": "local",
+        "localDiskPath": resolved_disk_path,
+    }
+    write_meta(pdir, meta)
+
+    return {
+        "id": safe_name,
+        "filename": safe_name,
+        "relativePath": f"source/{safe_name}",
+        "resolution": f"{w}x{h}",
+        "quality": quality_from_height(h),
+        "durationSeconds": round(dur, 2),
+        "durationFormatted": format_duration(dur),
+        "sizeMb": round(dest.stat().st_size / (1024 * 1024), 2),
+        "thumbnailUrl": f"/files/{pdir.name}/source/{thumb.name}" if thumb.is_file() else "",
+        "youtubeUrl": meta.get("youtubeUrl") or meta.get("url") or "",
+        "origin": "local",
+        "localDiskPath": resolved_disk_path,
+        "downloadedAt": now_iso(),
+    }
+
+
+@app.post("/api/projects/{project_id}/source/link")
+def link_local_source_video(project_id: str, req: LinkLocalSourceRequest) -> dict[str, Any]:
+    pdir = ensure_project(project_id)
+    source_dir = pdir / "source"
+    source_dir.mkdir(parents=True, exist_ok=True)
+
+    real_path = resolve_allowed_media_path(req.diskPath)
+    safe_name = Path(req.filename or real_path.name).name
+    if Path(safe_name).suffix.lower() not in ALLOWED_MEDIA_EXTENSIONS:
+        safe_name = real_path.name
+
+    dest = source_dir / safe_name
+    if dest.exists() or dest.is_symlink():
+        if dest.resolve() != real_path:
+            dest = source_dir / f"{dest.stem}_{uuid.uuid4().hex[:6]}{dest.suffix}"
+
+    if not dest.exists() and not dest.is_symlink():
+        if req.copyToProject:
+            shutil.copy2(real_path, dest)
+        else:
+            try:
+                dest.symlink_to(real_path)
+            except OSError:
+                shutil.copy2(real_path, dest)
+
+    thumb = source_dir / f"{dest.stem}_thumb.jpg"
+    create_video_thumb(real_path, thumb)
+    info = probe_media(real_path)
+    w = info.get("width") or 1920
+    h = info.get("height") or 1080
+    dur = float(info.get("duration") or 0.0)
+
+    meta = read_meta(pdir)
+    meta["source"] = {
+        "filename": dest.name,
+        "path": str(dest),
+        "is_trimmed": False,
+        "section_range": None,
+        "width": w,
+        "height": h,
+        "duration": dur,
+    }
+    meta.setdefault("sourceMeta", {})[dest.name] = {
+        "origin": "local",
+        "localDiskPath": str(real_path),
+    }
+    write_meta(pdir, meta)
+
+    return {
+        "id": dest.name,
+        "filename": dest.name,
+        "relativePath": f"source/{dest.name}",
+        "resolution": f"{w}x{h}",
+        "quality": quality_from_height(h),
+        "durationSeconds": round(dur, 2),
+        "durationFormatted": format_duration(dur),
+        "sizeMb": round(real_path.stat().st_size / (1024 * 1024), 2),
+        "thumbnailUrl": f"/files/{pdir.name}/source/{thumb.name}" if thumb.is_file() else "",
+        "youtubeUrl": meta.get("youtubeUrl") or meta.get("url") or "",
+        "origin": "local",
+        "localDiskPath": str(real_path),
+        "downloadedAt": now_iso(),
+    }
+
+
+@app.patch("/api/projects/{project_id}/sources/{source_id}")
+def update_source_disk_path(
+    project_id: str,
+    source_id: str,
+    req: UpdateSourceDiskPathRequest,
+) -> dict[str, Any]:
+    pdir = resolve_project_dir(project_id)
+    meta = read_meta(pdir)
+    safe_name = Path(source_id).name
+    entry = meta.setdefault("sourceMeta", {}).setdefault(safe_name, {})
+    entry["origin"] = "local"
+    entry["localDiskPath"] = req.localDiskPath.strip()
+    write_meta(pdir, meta)
+    return {"id": safe_name, "localDiskPath": entry["localDiskPath"]}
+
+
+@app.post("/api/projects/{project_id}/analysis")
+def save_project_analysis(project_id: str, req: SaveAnalysisRequest) -> dict[str, Any]:
+    pdir = resolve_project_dir(project_id)
+    meta = read_meta(pdir)
+    meta["transcript"] = req.transcript
+    meta["analyzedClips"] = req.analyzedClips
+    write_meta(pdir, meta)
+    return {"ok": True, "clipCount": len(req.analyzedClips)}
+
+
+@app.post("/api/projects/{project_id}/render-config")
+def save_render_config(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
+    pdir = resolve_project_dir(project_id)
+    meta = read_meta(pdir)
+    meta["savedRenderConfig"] = req.model_dump()
+    write_meta(pdir, meta)
+    return {"ok": True}
+
+
+@app.post("/api/projects/{project_id}/audio-chunks")
+def create_audio_chunks(project_id: str, req: AudioChunksRequest) -> dict[str, Any]:
+    pdir = resolve_project_dir(project_id)
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(status_code=500, detail="ffmpeg is not installed or not in PATH.")
+
+    target_path: Path | None = None
+    if req.diskPath and req.diskPath.strip():
+        target_path = resolve_allowed_media_path(req.diskPath)
+    elif req.sourceVideoId and req.sourceVideoId.strip():
+        safe_name = Path(req.sourceVideoId).name
+        candidate = (pdir / "source" / safe_name).resolve()
+        source_root = (pdir / "source").resolve()
+        if candidate.is_relative_to(source_root) and candidate.is_file():
+            target_path = candidate
+        else:
+            meta = read_meta(pdir)
+            saved_disk = ((meta.get("sourceMeta") or {}).get(safe_name) or {}).get("localDiskPath")
+            if saved_disk:
+                target_path = resolve_allowed_media_path(saved_disk)
+
+    if target_path is None or not target_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Could not locate the source video on disk to extract audio chunks.",
+        )
+
+    session_id = uuid.uuid4().hex
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"vss_chunks_{session_id[:8]}_"))
+    segment_pattern = str(tmp_dir / "chunk_%04d.wav")
+
+    res = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(target_path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "segment",
+            "-segment_time",
+            str(CHUNK_SECONDS),
+            "-reset_timestamps",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            segment_pattern,
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    if res.returncode != 0:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        stderr = (res.stderr or "").strip()
+        if "does not contain any stream" in stderr:
+            raise HTTPException(status_code=400, detail=f"No audio track found in {target_path.name}.")
+        raise HTTPException(status_code=500, detail=f"ffmpeg failed to extract audio: {stderr[-300:]}")
+
+    chunk_files = sorted(f for f in tmp_dir.iterdir() if f.name.startswith("chunk_") and f.suffix == ".wav")
+    if not chunk_files:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail="ffmpeg produced zero audio chunks.")
+
+    chunks_meta: list[dict[str, Any]] = []
+    for idx, cf in enumerate(chunk_files):
+        chunks_meta.append(
+            {
+                "index": idx,
+                "startSeconds": idx * CHUNK_SECONDS,
+                "durationSeconds": CHUNK_SECONDS,
+                "sizeBytes": cf.stat().st_size,
+            }
+        )
+
+    with AUDIO_SESSIONS_LOCK:
+        AUDIO_SESSIONS[session_id] = {
+            "dir": tmp_dir,
+            "files": chunk_files,
+            "filename": target_path.name,
+            "createdAt": now_iso(),
+        }
+
+    return {
+        "sessionId": session_id,
+        "filename": target_path.name,
+        "totalChunks": len(chunk_files),
+        "chunkDurationSeconds": CHUNK_SECONDS,
+        "chunks": chunks_meta,
+    }
+
+
+@app.get("/api/audio-chunks/{session_id}/{chunk_index}")
+def get_audio_chunk(session_id: str, chunk_index: int) -> dict[str, Any]:
+    with AUDIO_SESSIONS_LOCK:
+        session = AUDIO_SESSIONS.get(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Audio chunk session not found or expired.")
+    files: list[Path] = session["files"]
+    if chunk_index < 0 or chunk_index >= len(files):
+        raise HTTPException(status_code=404, detail="Audio chunk index out of range.")
+
+    wav_path = files[chunk_index]
+    if not wav_path.is_file():
+        raise HTTPException(status_code=404, detail="Audio chunk file missing.")
+
+    wav_b64 = base64.b64encode(wav_path.read_bytes()).decode("ascii")
+    return {
+        "index": chunk_index,
+        "startSeconds": chunk_index * CHUNK_SECONDS,
+        "mimeType": "audio/wav",
+        "filename": session["filename"],
+        "base64": wav_b64,
+    }
+
+
+@app.delete("/api/audio-chunks/{session_id}")
+def delete_audio_chunks(session_id: str) -> dict[str, str]:
+    with AUDIO_SESSIONS_LOCK:
+        session = AUDIO_SESSIONS.pop(session_id, None)
+    if session:
+        shutil.rmtree(session["dir"], ignore_errors=True)
+    return {"deleted": session_id}
+
+
+@app.get("/api/projects/{project_id}/assets")
+def list_assets(project_id: str) -> dict[str, list[dict[str, Any]]]:
+    pdir = resolve_project_dir(project_id)
+    meta = read_meta(pdir)
+    return {
+        "projectAssets": build_assets_list(pdir / "assets", "project", project_id, meta.get("assetMeta") or {}),
+        "sharedAssets": build_assets_list(SHARED_ASSETS_DIR, "shared", "_shared_assets", {}),
+    }
+
+
+@app.post("/api/projects/{project_id}/assets")
+async def upload_asset(
+    project_id: str,
+    file: UploadFile = File(...),
+    name: str = Form(""),
+    category: str = Form("logo"),
+    scope: str = Form("project"),
+) -> dict[str, Any]:
+    asset_scope: Literal["project", "shared"] = "shared" if scope == "shared" else "project"
+    pdir = ensure_project(project_id)
+    dest_dir = SHARED_ASSETS_DIR if asset_scope == "shared" else (pdir / "assets")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_name = Path(file.filename or "asset").name
+    dest = dest_dir / safe_name
+    with dest.open("wb") as out:
+        shutil.copyfileobj(file.file, out)
+
+    thumb = create_image_thumb(dest)
+    mime = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+    created = now_iso()
+
+    if asset_scope == "project":
+        meta = read_meta(pdir)
+        asset_meta = meta.setdefault("assetMeta", {})
+        asset_meta[safe_name] = {
+            "name": name or dest.stem,
+            "category": category,
+            "createdAt": created,
+        }
+        write_meta(pdir, meta)
+
+    rel_path = f"_shared_assets/{safe_name}" if asset_scope == "shared" else f"assets/{safe_name}"
+    file_url = f"/files/_shared_assets/{safe_name}" if asset_scope == "shared" else f"/files/{project_id}/assets/{safe_name}"
+    preview_url = (
+        f"/files/_shared_assets/{thumb.name}"
+        if (asset_scope == "shared" and thumb)
+        else (f"/files/{project_id}/assets/{thumb.name}" if thumb else file_url)
+    )
+
+    return {
+        "id": safe_name,
+        "name": name or dest.stem,
+        "originalFilename": safe_name,
+        "category": category,
+        "scope": asset_scope,
+        "relativePath": rel_path,
+        "previewUrl": preview_url,
+        "mimeType": mime,
+        "sizeBytes": dest.stat().st_size,
+        "createdAt": created,
+    }
+
+
+@app.delete("/api/projects/{project_id}/assets/{asset_id}")
+def delete_asset(project_id: str, asset_id: str) -> dict[str, str]:
+    safe_name = Path(asset_id).name
+    pdir = resolve_project_dir(project_id)
+    target = pdir / "assets" / safe_name
+    if not target.is_file():
+        target = SHARED_ASSETS_DIR / safe_name
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Asset not found")
+    thumb = target.with_name(f"{target.stem}_thumb.jpg")
+    target.unlink()
+    if thumb.is_file():
+        thumb.unlink()
+    meta = read_meta(pdir)
+    if safe_name in (meta.get("assetMeta") or {}):
+        del meta["assetMeta"][safe_name]
+        write_meta(pdir, meta)
+    return {"deleted": safe_name}
+
+
+@app.post("/api/projects/{project_id}/captions")
+def save_captions(project_id: str, req: ClipCaptionBundleReq) -> dict[str, Any]:
+    pdir = ensure_project(project_id)
+    safe_clip = re.sub(r"[^0-9A-Za-z_-]+", "_", req.clipId).strip("_") or "clip"
+    fname = f"{safe_clip}.srt"
+    dest = pdir / "captions" / fname
+    dest.write_text(req.srtContent, encoding="utf-8")
+
+    bundle = {
+        "clipId": req.clipId,
+        "range": req.range,
+        "srtContent": req.srtContent,
+        "title": req.title,
+        "description": req.description,
+        "hashtags": req.hashtags,
+        "updatedAt": now_iso(),
+        "savedPath": f"captions/{fname}",
+    }
+    meta = read_meta(pdir)
+    meta.setdefault("captionsByClip", {})[req.clipId] = bundle
+    write_meta(pdir, meta)
+    return bundle
+
+
+@app.post("/api/projects/{project_id}/render")
+def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
+    pdir = ensure_project(project_id)
+    video_name = Path(req.sourceVideoId or req.sourcePath).name
+    video_path = pdir / "source" / video_name
+    if not video_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Source video not found: {video_name}")
+
+    safe_tag = re.sub(r"[^0-9A-Za-z_-]+", "_", req.range.strip()).strip("_") or "clip"
+    srt_path = pdir / "captions" / f"render_{safe_tag}.srt"
+    srt_text = req.srtContent.strip() or "1\n00:00:00,000 --> 00:00:03,000\nWatch this\n"
+    srt_path.write_text(srt_text + "\n", encoding="utf-8")
+
+    meta = read_meta(pdir)
+    source_meta = meta.get("source") or {}
+    render_range = req.range
+    hook_at = req.hookAt
+    if source_meta.get("is_trimmed") and source_meta.get("section_range"):
+        sec_range = source_meta["section_range"]
+        sec_start = parse_to_seconds(sec_range.split("-", 1)[0])
+        if parse_to_seconds(req.range.split("-", 1)[0]) >= sec_start:
+            render_range = to_relative_range(req.range, sec_range)
+        if hook_at and parse_to_seconds(hook_at) >= sec_start:
+            hook_at = f"{max(0.0, parse_to_seconds(hook_at) - sec_start):.2f}"
+
+    out_name = f"{slugify(req.youtubeTitle or video_path.stem)}_{safe_tag}_{req.quality}.mp4"
+    cmd = [
+        "python3",
+        str(SCRIPTS_DIR / "build_short.py"),
+        str(video_path),
+        str(srt_path),
+        render_range,
+        "--project",
+        project_id,
+        "-o",
+        out_name,
+        "--quality",
+        req.quality,
+        "--bg-mode",
+        req.bgMode,
+        "--bg-color",
+        req.bgColor,
+        "--font",
+        req.font,
+        "--font-size",
+        str(req.fontSize),
+        "--caption-margin-top",
+        str(req.captionMarginTop),
+        "--logo-pos",
+        req.logoPos,
+        "--logo-width",
+        str(req.logoWidth),
+        "--logo-opacity",
+        str(req.logoOpacity),
+        "--bgm-db",
+        str(req.bgmDb),
+    ]
+
+    if req.hookText:
+        cmd.extend(["--hook-text", req.hookText])
+    if req.introMode == "image":
+        hook_img = resolve_asset_file(pdir, req.hookImagePath or req.hookImageAssetId)
+        if hook_img:
+            cmd.extend(["--hook-image", str(hook_img)])
+    elif hook_at:
+        cmd.extend(["--hook-at", hook_at])
+
+    if req.bgMode == "image":
+        bg_img = resolve_asset_file(pdir, req.bgImagePath or req.bgImageAssetId)
+        if bg_img:
+            cmd.extend(["--bg-image", str(bg_img)])
+
+    logo_file = resolve_asset_file(pdir, req.logoPath or req.logoAssetId)
+    if logo_file:
+        cmd.extend(["--logo", str(logo_file)])
+
+    bgm_file = resolve_asset_file(pdir, req.bgmPath or req.bgmAssetId)
+    if bgm_file:
+        cmd.extend(["--bgm", str(bgm_file)])
+
+    for ov in req.overlays:
+        ov_file = resolve_asset_file(pdir, ov.path or ov.assetId)
+        if ov_file:
+            cmd.extend(["--overlay", f"{ov_file}@{ov.start}-{ov.end}"])
+
+    meta["savedRenderConfig"] = req.model_dump()
+    write_meta(pdir, meta)
+
+    job_id = str(uuid.uuid4())
+    created = now_iso()
+    job = {
+        "id": job_id,
+        "projectId": project_id,
+        "status": "queued",
+        "progress": 5,
+        "stage": "Queued...",
+        "logs": [],
+        "createdAt": created,
+        "updatedAt": created,
+    }
+    with JOBS_LOCK:
+        JOBS[job_id] = job
+
+    output_meta = {
+        "range": req.range,
+        "hookText": req.hookText,
+        "youtubeTitle": req.youtubeTitle or out_name,
+        "youtubeDescription": req.youtubeDescription,
+        "hashtags": req.hashtags or ["#Shorts"],
+        "createdAt": created,
+    }
+    threading.Thread(
+        target=run_render_job,
+        args=(job_id, pdir, cmd, out_name, output_meta),
+        daemon=True,
+    ).start()
+    return job
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str) -> dict[str, Any]:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f'Render job "{job_id}" not found.')
+    return job
