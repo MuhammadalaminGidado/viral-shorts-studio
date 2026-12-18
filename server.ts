@@ -11,6 +11,10 @@ import {
   isPathInsideRoots,
   resolveConfinedLocalMediaPath,
 } from './src/utils/localMediaPath';
+import {
+  parseGeminiErrorInfo,
+  withGeminiModelRetry,
+} from './src/utils/geminiRetry';
 import { computeChunkedTranscriptionProgress } from './src/utils/processProgress';
 
 const execFileAsync = promisify(execFile);
@@ -27,12 +31,53 @@ function formatOffsetTag(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedAudioAiClient: GoogleGenAI | null = null;
+let cachedApiKey = '';
+
+function ensureApiKey(): string {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error('GEMINI_API_KEY is not configured in environment secrets.');
+  }
+  return apiKey;
+}
+
+function getAiClient(): GoogleGenAI {
+  const apiKey = ensureApiKey();
+  if (!cachedAiClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    cachedAudioAiClient = null;
+  }
+  return cachedAiClient;
+}
+
+function getAudioAiClient(): GoogleGenAI {
+  const apiKey = ensureApiKey();
+  if (!cachedAudioAiClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
+    cachedAudioAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    cachedAiClient = null;
+  }
+  return cachedAudioAiClient;
+}
+
 async function transcribeMediaSegment(params: {
   ai: GoogleGenAI;
+  audioAi: GoogleGenAI;
   mediaBase64: string;
   mimeType: string;
   offsetSeconds: number;
   filename?: string;
+  onRetry?: (note: string) => void;
 }): Promise<string> {
   const startSec = Math.max(0, Math.floor(params.offsetSeconds || 0));
   const offsetTag = formatOffsetTag(startSec);
@@ -57,36 +102,59 @@ Rules:
     .join('\n');
 
   const mediaType = params.mimeType.startsWith('video/') ? 'video' : 'audio';
+  const models =
+    mediaType === 'audio'
+      ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.5-transcribe']
+      : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
 
-  const interaction = await params.ai.interactions.create({
-    model: 'gemini-4-hydrogen',
-    input: [
-      {
-        type: mediaType,
-        mime_type: params.mimeType,
-        data: params.mediaBase64,
-      },
-      {
-        type: 'text',
-        text: promptText,
-      },
-    ],
-    system_instruction: systemInstruction,
-    store: false,
+  const { result: interaction } = await withGeminiModelRetry({
+    models,
+    onRetry: (info) => {
+      const msg =
+        info.failedModel !== info.nextModel
+          ? `High demand on ${info.failedModel} — switching chunk transcription to ${info.nextModel}...`
+          : `High demand on ${info.failedModel} — retrying chunk automatically (attempt ${info.attempt + 1})...`;
+      params.onRetry?.(msg);
+    },
+    run: async (model) => {
+      if (model === 'gemini-3.5-transcribe') {
+        return params.audioAi.interactions.create({
+          model: 'gemini-3.5-transcribe',
+          input: [
+            {
+              type: 'audio',
+              mime_type: params.mimeType,
+              data: params.mediaBase64,
+            },
+            {
+              type: 'text',
+              text: `${systemInstruction}\n\n${promptText}`,
+            },
+          ],
+          store: false,
+        });
+      }
+
+      return params.ai.interactions.create({
+        model,
+        input: [
+          {
+            type: mediaType,
+            mime_type: params.mimeType,
+            data: params.mediaBase64,
+          },
+          {
+            type: 'text',
+            text: promptText,
+          },
+        ],
+        system_instruction: systemInstruction,
+        store: false,
+      });
+    },
   });
 
   return (interaction.output_text ?? '').trim();
-}
-
-function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error('GEMINI_API_KEY is not configured in environment secrets.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
 }
 
 async function startServer() {
@@ -136,46 +204,50 @@ Strict requirements:
         .filter(Boolean)
         .join('\n\n');
 
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: promptParts,
-        system_instruction: systemInstruction,
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              clips: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    rank: { type: 'integer' },
-                    title: { type: 'string' },
-                    range: { type: 'string' },
-                    duration: { type: 'integer' },
-                    viralScore: { type: 'integer' },
-                    hookMechanism: { type: 'string' },
-                    hookCaption: { type: 'string' },
-                    transcriptExcerpt: { type: 'string' },
+      const { result: interaction } = await withGeminiModelRetry({
+        models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+        run: (model) =>
+          ai.interactions.create({
+            model,
+            input: promptParts,
+            system_instruction: systemInstruction,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  clips: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        rank: { type: 'integer' },
+                        title: { type: 'string' },
+                        range: { type: 'string' },
+                        duration: { type: 'integer' },
+                        viralScore: { type: 'integer' },
+                        hookMechanism: { type: 'string' },
+                        hookCaption: { type: 'string' },
+                        transcriptExcerpt: { type: 'string' },
+                      },
+                      required: [
+                        'rank',
+                        'title',
+                        'range',
+                        'duration',
+                        'viralScore',
+                        'hookMechanism',
+                        'hookCaption',
+                      ],
+                    },
                   },
-                  required: [
-                    'rank',
-                    'title',
-                    'range',
-                    'duration',
-                    'viralScore',
-                    'hookMechanism',
-                    'hookCaption',
-                  ],
                 },
+                required: ['clips'],
               },
             },
-            required: ['clips'],
-          },
-        },
+          }),
       });
 
       const raw = interaction.output_text?.trim() || '{"clips":[]}';
@@ -206,10 +278,11 @@ Strict requirements:
 
       res.json({ clips });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Failed to analyze viral moments with Gemini.';
-      console.error('[POST /api/ai/analyze]', message);
-      res.status(500).json({ error: message });
+      const parsedErr = parseGeminiErrorInfo(error);
+      const status =
+        parsedErr.status >= 400 && parsedErr.status < 600 ? parsedErr.status : 500;
+      console.error('[POST /api/ai/analyze]', parsedErr.status, parsedErr.message);
+      res.status(status).json({ error: parsedErr.message });
     }
   });
 
@@ -250,28 +323,32 @@ Generate:
         .filter(Boolean)
         .join('\n\n');
 
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: inputPrompt,
-        system_instruction: systemInstruction,
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              srtContent: { type: 'string' },
-              title: { type: 'string' },
-              description: { type: 'string' },
-              hashtags: {
-                type: 'array',
-                items: { type: 'string' },
+      const { result: interaction } = await withGeminiModelRetry({
+        models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+        run: (model) =>
+          ai.interactions.create({
+            model,
+            input: inputPrompt,
+            system_instruction: systemInstruction,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  srtContent: { type: 'string' },
+                  title: { type: 'string' },
+                  description: { type: 'string' },
+                  hashtags: {
+                    type: 'array',
+                    items: { type: 'string' },
+                  },
+                },
+                required: ['srtContent', 'title', 'description', 'hashtags'],
               },
             },
-            required: ['srtContent', 'title', 'description', 'hashtags'],
-          },
-        },
+          }),
       });
 
       const raw = interaction.output_text?.trim() || '{}';
@@ -294,10 +371,11 @@ Generate:
         hashtags: hashtags.slice(0, 8),
       });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Failed to generate SRT captions with Gemini.';
-      console.error('[POST /api/ai/captions]', message);
-      res.status(500).json({ error: message });
+      const parsedErr = parseGeminiErrorInfo(error);
+      const status =
+        parsedErr.status >= 400 && parsedErr.status < 600 ? parsedErr.status : 500;
+      console.error('[POST /api/ai/captions]', parsedErr.status, parsedErr.message);
+      res.status(status).json({ error: parsedErr.message });
     }
   });
 
@@ -330,8 +408,10 @@ Generate:
 
       const startSec = Math.max(0, Math.floor(Number(offsetSeconds) || 0));
       const ai = getAiClient();
+      const audioAi = getAudioAiClient();
       const transcript = await transcribeMediaSegment({
         ai,
+        audioAi,
         mediaBase64: cleanBase64,
         mimeType: cleanMime,
         offsetSeconds: startSec,
@@ -340,10 +420,11 @@ Generate:
 
       res.json({ transcript });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Failed to transcribe local media with Gemini.';
-      console.error('[POST /api/ai/transcribe]', message);
-      res.status(500).json({ error: message });
+      const parsedErr = parseGeminiErrorInfo(error);
+      const status =
+        parsedErr.status >= 400 && parsedErr.status < 600 ? parsedErr.status : 500;
+      console.error('[POST /api/ai/transcribe]', parsedErr.status, parsedErr.message);
+      res.status(status).json({ error: parsedErr.message });
     }
   });
 
@@ -393,15 +474,13 @@ Generate:
     }
 
     let ai: GoogleGenAI;
+    let audioAi: GoogleGenAI;
     try {
       ai = getAiClient();
+      audioAi = getAudioAiClient();
     } catch (err) {
-      res.status(500).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : 'GEMINI_API_KEY is not configured in environment secrets.',
-      });
+      const parsedErr = parseGeminiErrorInfo(err);
+      res.status(500).json({ error: parsedErr.message });
       return;
     }
 
@@ -495,16 +574,17 @@ Generate:
 
         const startSeconds = i * DISK_CHUNK_SECONDS;
         const endSeconds = startSeconds + DISK_CHUNK_SECONDS;
+        const chunkProgress = computeChunkedTranscriptionProgress({
+          phase: 'transcribing',
+          chunkIndex: i,
+          totalChunks,
+        });
         sendEvent('progress', {
           stage: 'transcribing',
           chunkIndex: i + 1,
           totalChunks,
           startSeconds,
-          progress: computeChunkedTranscriptionProgress({
-            phase: 'transcribing',
-            chunkIndex: i,
-            totalChunks,
-          }),
+          progress: chunkProgress,
           message: `Transcribing chunk ${i + 1}/${totalChunks} (${formatOffsetTag(startSeconds)}–${formatOffsetTag(endSeconds)}) with Gemini...`,
         });
 
@@ -513,10 +593,21 @@ Generate:
 
         const segmentText = await transcribeMediaSegment({
           ai,
+          audioAi,
           mediaBase64: wavBase64,
           mimeType: 'audio/wav',
           offsetSeconds: startSeconds,
           filename,
+          onRetry: (note) => {
+            sendEvent('progress', {
+              stage: 'transcribing',
+              chunkIndex: i + 1,
+              totalChunks,
+              startSeconds,
+              progress: chunkProgress,
+              message: `Chunk ${i + 1}/${totalChunks}: ${note}`,
+            });
+          },
         });
 
         if (segmentText) {
@@ -551,12 +642,13 @@ Generate:
         });
       }
     } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : 'Failed to extract and transcribe local disk media.';
-      console.error('[POST /api/ai/transcribe-disk]', message);
-      sendEvent('error', { error: message });
+      const parsedErr = parseGeminiErrorInfo(error);
+      console.error(
+        '[POST /api/ai/transcribe-disk]',
+        parsedErr.status,
+        parsedErr.message
+      );
+      sendEvent('error', { error: parsedErr.message });
     } finally {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });

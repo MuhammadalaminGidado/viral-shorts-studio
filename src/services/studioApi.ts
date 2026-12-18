@@ -432,11 +432,27 @@ export const studioApi = {
     offsetSeconds: number;
     filename?: string;
   }): Promise<{ transcript: string }> {
-    return fetchJson<{ transcript: string }>('/api/ai/transcribe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
-    });
+    const transientStatuses = new Set([429, 502, 503, 504]);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        return await fetchJson<{ transcript: string }>('/api/ai/transcribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        });
+      } catch (err) {
+        if (
+          attempt === 1 &&
+          err instanceof ApiRequestError &&
+          transientStatuses.has(err.status)
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('Transcription request failed after retry.');
   },
 
   async transcribeLocalVideoFile(
