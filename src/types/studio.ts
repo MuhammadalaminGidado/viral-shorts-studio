@@ -8,6 +8,13 @@ export type LogoPosition =
   | 'bottom-left'
   | 'bottom-center';
 
+/** ASS 9-point subtitle alignment: 7/8/9 top, 4/5/6 middle, 1/2/3 bottom */
+export type CaptionAlignment = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type CaptionFontWeight = 'normal' | 'bold' | 'black';
+export type TextCaseMode = 'normal' | 'uppercase' | 'lowercase';
+export type CaptionBgStyle = 'none' | 'shadow' | 'box';
+export type HookPosition = 'auto' | 'top' | 'center' | 'bottom';
+
 export type AssetCategory = 'logo' | 'overlay' | 'bgImage' | 'hookImage' | 'bgm';
 export type AssetScope = 'project' | 'shared';
 
@@ -114,6 +121,19 @@ export interface RenderConfig {
   font: string;
   fontSize: number;
   captionMarginTop: number;
+  fontWeight?: CaptionFontWeight;
+  fontItalic?: boolean;
+  textCase?: TextCaseMode;
+  textColor?: string;
+  outlineColor?: string;
+  outlineWidth?: number;
+  captionBgStyle?: CaptionBgStyle;
+  captionBgColor?: string;
+  captionBgOpacity?: number;
+  letterSpacing?: number;
+  captionAlignment?: CaptionAlignment;
+  captionMarginX?: number;
+  hookPosition?: HookPosition;
   srtContent: string;
   logoAssetId?: string;
   logoPath?: string;

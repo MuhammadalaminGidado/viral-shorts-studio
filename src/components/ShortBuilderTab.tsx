@@ -11,13 +11,25 @@ import {
 import type {
   AssetItem,
   BackgroundMode,
+  CaptionBgStyle,
+  CaptionFontWeight,
+  HookPosition,
   LogoPosition,
   ProjectData,
   RenderConfig,
   RenderJob,
   ShortRenderQuality,
+  TextCaseMode,
   TimedOverlay,
 } from '../types/studio';
+import {
+  CAPTION_ALIGNMENT_GRID,
+  CAPTION_STYLE_PRESETS,
+  STUDIO_FONT_CATALOG,
+  TEXT_COLOR_SWATCHES,
+  TEXT_POSITION_PRESETS,
+  resolveCaptionStyle,
+} from '../utils/captionStyle';
 import {
   buildCliPreviewCommand,
   validateBuildShortPayload,
@@ -37,14 +49,12 @@ interface ShortBuilderTabProps {
   onViewOutputs: () => void;
 }
 
-const FONT_OPTIONS = [
-  'Helvetica Neue',
-  'Arial',
-  'Plus Jakarta Sans',
-  'Manrope',
-  'Outfit',
-  'Oswald',
-];
+const FONT_CATEGORIES = [
+  'Impact & Display',
+  'Modern Sans',
+  'Editorial Serif',
+  'Monospace',
+] as const;
 
 const LOGO_POSITIONS: Array<{ id: LogoPosition; label: string }> = [
   { id: 'top-left', label: 'Top Left' },
@@ -80,6 +90,8 @@ export function ShortBuilderTab({
     setConfig(next);
     onChangeConfig(next);
   };
+
+  const resolvedStyle = resolveCaptionStyle(config);
 
   const allAssets = [...project.assets, ...sharedAssets];
   const logoAndOverlayAssets = allAssets.filter(
@@ -324,17 +336,17 @@ export function ShortBuilderTab({
 
         <hr className="border-zinc-800" />
 
-        {/* 3. Background & Top Captions */}
-        <section className="grid grid-cols-1 gap-6 sm:grid-cols-2">
-          <div className="space-y-3">
+        {/* 3. 9:16 Background */}
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-zinc-100">9:16 Background</h3>
-            <div className="grid grid-cols-3 gap-1.5 rounded-md border border-zinc-800 bg-zinc-950 p-1">
+            <div className="grid grid-cols-3 gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5 w-48">
               {(['blur', 'solid', 'image'] as BackgroundMode[]).map((mode) => (
                 <button
                   key={mode}
                   type="button"
                   onClick={() => update({ bgMode: mode })}
-                  className={`rounded py-1.5 text-xs font-medium capitalize transition-colors ${
+                  className={`rounded py-1 text-xs font-medium capitalize transition-colors ${
                     config.bgMode === mode
                       ? 'bg-zinc-100 text-zinc-950'
                       : 'text-zinc-400 hover:text-zinc-100'
@@ -344,120 +356,568 @@ export function ShortBuilderTab({
                 </button>
               ))}
             </div>
+          </div>
 
-            {config.bgMode === 'solid' ? (
-              <div className="flex items-center gap-2.5">
-                <label htmlFor="studio-bg-color-picker" className="sr-only">
-                  Solid background color picker
+          {config.bgMode === 'solid' ? (
+            <div className="flex items-center gap-2.5 max-w-xs">
+              <label htmlFor="studio-bg-color-picker" className="sr-only">
+                Solid background color picker
+              </label>
+              <input
+                id="studio-bg-color-picker"
+                type="color"
+                value={config.bgColor}
+                onChange={(e) => update({ bgColor: e.target.value })}
+                className="h-9 w-11 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
+              />
+              <input
+                aria-label="Solid background hex color"
+                type="text"
+                value={config.bgColor}
+                onChange={(e) => update({ bgColor: e.target.value })}
+                className="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+          ) : null}
+
+          {config.bgMode === 'image' ? (
+            <div className="max-w-sm">
+              <label htmlFor="studio-bg-image" className="sr-only">
+                Background image asset
+              </label>
+              <select
+                id="studio-bg-image"
+                value={config.bgImageAssetId || ''}
+                onChange={(e) => {
+                  const asset = bgImageAssets.find((a) => a.id === e.target.value);
+                  update({
+                    bgImageAssetId: asset?.id,
+                    bgImagePath: asset?.relativePath,
+                  });
+                }}
+                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+              >
+                <option value="">Select background image...</option>
+                {bgImageAssets.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+        </section>
+
+        <hr className="border-zinc-800" />
+
+        {/* 4. Typography & Text Customization */}
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Typography & Text Style
+              </h3>
+              <p className="text-xs text-zinc-400">
+                Applies across burned captions and the 3.0s still intro hook.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {CAPTION_STYLE_PRESETS.map((preset) => {
+                const isActive =
+                  resolvedStyle.font === preset.patch.font &&
+                  resolvedStyle.textColor.toUpperCase() ===
+                    (preset.patch.textColor ?? '').toUpperCase();
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => update(preset.patch)}
+                    className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'border-amber-500 bg-amber-500/15 text-amber-300'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+            <div className="sm:col-span-6">
+              <label
+                htmlFor="studio-caption-font"
+                className="block text-xs font-medium text-zinc-300 mb-1.5"
+              >
+                Font Family ({STUDIO_FONT_CATALOG.length} styles)
+              </label>
+              <select
+                id="studio-caption-font"
+                value={resolvedStyle.font}
+                onChange={(e) => update({ font: e.target.value })}
+                style={{ fontFamily: resolvedStyle.cssFontFamily }}
+                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
+              >
+                {FONT_CATEGORIES.map((category) => (
+                  <optgroup key={category} label={category}>
+                    {STUDIO_FONT_CATALOG.filter((f) => f.category === category).map((f) => (
+                      <option key={f.name} value={f.name}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-3">
+              <label
+                htmlFor="studio-caption-size"
+                className="block text-xs font-medium text-zinc-300 mb-1.5 whitespace-nowrap"
+              >
+                Font Size (px)
+              </label>
+              <input
+                id="studio-caption-size"
+                type="number"
+                min={24}
+                max={120}
+                value={resolvedStyle.fontSize}
+                onChange={(e) =>
+                  update({ fontSize: Number.parseInt(e.target.value || '64', 10) })
+                }
+                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 tabular-nums focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-3">
+              <div className="flex justify-between text-xs font-medium text-zinc-300 mb-1.5">
+                <label htmlFor="studio-letter-spacing">Tracking</label>
+                <span className="font-mono text-zinc-400 tabular-nums">
+                  {resolvedStyle.letterSpacing}px
+                </span>
+              </div>
+              <input
+                id="studio-letter-spacing"
+                type="range"
+                min={-2}
+                max={10}
+                step={1}
+                value={resolvedStyle.letterSpacing}
+                onChange={(e) =>
+                  update({ letterSpacing: Number.parseInt(e.target.value, 10) })
+                }
+                className="mt-2 w-full accent-amber-500"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
+            <div className="sm:col-span-5">
+              <span className="block text-xs font-medium text-zinc-300 mb-1.5">
+                Weight & Style
+              </span>
+              <div className="flex items-center gap-1.5">
+                <div className="grid grid-cols-3 flex-1 gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+                  {(['normal', 'bold', 'black'] as CaptionFontWeight[]).map((weight) => (
+                    <button
+                      key={weight}
+                      type="button"
+                      onClick={() => update({ fontWeight: weight })}
+                      className={`rounded py-1.5 text-xs font-medium capitalize transition-colors whitespace-nowrap ${
+                        resolvedStyle.fontWeight === weight
+                          ? 'bg-zinc-100 text-zinc-950'
+                          : 'text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {weight}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  aria-pressed={resolvedStyle.fontItalic}
+                  onClick={() => update({ fontItalic: !resolvedStyle.fontItalic })}
+                  className={`rounded-md border px-3 py-1.5 text-xs font-semibold italic transition-colors whitespace-nowrap shrink-0 ${
+                    resolvedStyle.fontItalic
+                      ? 'border-amber-500 bg-amber-500 text-zinc-950'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  Italic
+                </button>
+              </div>
+            </div>
+
+            <div className="sm:col-span-7">
+              <span className="block text-xs font-medium text-zinc-300 mb-1.5">
+                Text Casing
+              </span>
+              <div className="grid grid-cols-3 gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+                {(
+                  [
+                    { id: 'normal', label: 'As Typed' },
+                    { id: 'uppercase', label: 'UPPERCASE' },
+                    { id: 'lowercase', label: 'lowercase' },
+                  ] as Array<{ id: TextCaseMode; label: string }>
+                ).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => update({ textCase: c.id })}
+                    className={`rounded py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      resolvedStyle.textCase === c.id
+                        ? 'bg-zinc-100 text-zinc-950'
+                        : 'text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
+            {/* Text Color */}
+            <div className="sm:col-span-6 space-y-2">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="studio-text-color-hex"
+                  className="text-xs font-medium text-zinc-300"
+                >
+                  Text Color
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {TEXT_COLOR_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch.hex}
+                      type="button"
+                      title={swatch.label}
+                      aria-label={`Set text color ${swatch.label}`}
+                      onClick={() => update({ textColor: swatch.hex })}
+                      className={`h-5 w-5 rounded border transition-transform ${
+                        resolvedStyle.textColor.toUpperCase() === swatch.hex
+                          ? 'border-amber-400 scale-110'
+                          : 'border-zinc-700 hover:border-zinc-500'
+                      }`}
+                      style={{ backgroundColor: swatch.hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <label htmlFor="studio-text-color-picker" className="sr-only">
+                  Caption text color picker
                 </label>
                 <input
-                  id="studio-bg-color-picker"
+                  id="studio-text-color-picker"
                   type="color"
-                  value={config.bgColor}
-                  onChange={(e) => update({ bgColor: e.target.value })}
+                  value={resolvedStyle.textColor}
+                  onChange={(e) => update({ textColor: e.target.value.toUpperCase() })}
                   className="h-9 w-11 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
                 />
                 <input
-                  aria-label="Solid background hex color"
+                  id="studio-text-color-hex"
                   type="text"
-                  value={config.bgColor}
-                  onChange={(e) => update({ bgColor: e.target.value })}
+                  value={config.textColor ?? resolvedStyle.textColor}
+                  onChange={(e) => update({ textColor: e.target.value })}
                   className="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
                 />
               </div>
-            ) : null}
+            </div>
 
-            {config.bgMode === 'image' ? (
-              <div>
-                <label htmlFor="studio-bg-image" className="sr-only">
-                  Background image asset
-                </label>
-                <select
-                  id="studio-bg-image"
-                  value={config.bgImageAssetId || ''}
-                  onChange={(e) => {
-                    const asset = bgImageAssets.find((a) => a.id === e.target.value);
-                    update({
-                      bgImageAssetId: asset?.id,
-                      bgImagePath: asset?.relativePath,
-                    });
-                  }}
-                  className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
-                >
-                  <option value="">Select background image...</option>
-                  {bgImageAssets.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : null}
-          </div>
-
-          <div className="space-y-3">
-            <h3 className="text-sm font-semibold text-zinc-100">
-              Top Captions (Alignment=8)
-            </h3>
-            <div className="grid grid-cols-12 gap-2">
-              <div className="col-span-12 sm:col-span-6">
+            {/* Outline Color & Thickness */}
+            <div className="sm:col-span-6 space-y-2">
+              <div className="flex items-center justify-between text-xs">
                 <label
-                  htmlFor="studio-caption-font"
-                  className="block text-[11px] text-zinc-400 mb-1"
+                  htmlFor="studio-outline-color-hex"
+                  className="font-medium text-zinc-300"
                 >
-                  Font
+                  Stroke / Outline
                 </label>
-                <select
-                  id="studio-caption-font"
-                  value={config.font}
-                  onChange={(e) => update({ font: e.target.value })}
-                  className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
-                >
-                  {FONT_OPTIONS.map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-                </select>
+                <span className="font-mono text-zinc-400 tabular-nums">
+                  {resolvedStyle.outlineWidth}px
+                </span>
               </div>
-              <div className="col-span-6 sm:col-span-3">
-                <label
-                  htmlFor="studio-caption-size"
-                  className="block text-[11px] text-zinc-400 mb-1 whitespace-nowrap"
-                >
-                  Size (px)
+              <div className="flex items-center gap-2">
+                <label htmlFor="studio-outline-color-picker" className="sr-only">
+                  Caption outline color picker
                 </label>
                 <input
-                  id="studio-caption-size"
-                  type="number"
-                  min={32}
-                  max={110}
-                  value={config.fontSize}
+                  id="studio-outline-color-picker"
+                  type="color"
+                  value={resolvedStyle.outlineColor}
+                  onChange={(e) => update({ outlineColor: e.target.value.toUpperCase() })}
+                  className="h-9 w-11 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
+                />
+                <input
+                  id="studio-outline-color-hex"
+                  type="text"
+                  value={config.outlineColor ?? resolvedStyle.outlineColor}
+                  onChange={(e) => update({ outlineColor: e.target.value })}
+                  className="w-24 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+                />
+                <input
+                  aria-label="Outline stroke width"
+                  type="range"
+                  min={0}
+                  max={8}
+                  step={1}
+                  value={resolvedStyle.outlineWidth}
                   onChange={(e) =>
-                    update({ fontSize: Number.parseInt(e.target.value || '64', 10) })
+                    update({ outlineWidth: Number.parseInt(e.target.value, 10) })
                   }
-                  className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-xs text-zinc-100 tabular-nums focus:border-amber-500 focus:outline-none"
+                  className="flex-1 accent-amber-500"
                 />
               </div>
-              <div className="col-span-6 sm:col-span-3">
-                <label
-                  htmlFor="studio-caption-margin"
-                  className="block text-[11px] text-zinc-400 mb-1 whitespace-nowrap"
-                >
-                  Top Margin
+            </div>
+          </div>
+
+          {/* Caption Backdrop Style */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
+            <div className="sm:col-span-5">
+              <span className="block text-xs font-medium text-zinc-300 mb-1.5">
+                Text Backdrop
+              </span>
+              <div className="grid grid-cols-3 gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+                {(
+                  [
+                    { id: 'none', label: 'None' },
+                    { id: 'shadow', label: 'Shadow' },
+                    { id: 'box', label: 'Box' },
+                  ] as Array<{ id: CaptionBgStyle; label: string }>
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => update({ captionBgStyle: mode.id })}
+                    className={`rounded py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      resolvedStyle.captionBgStyle === mode.id
+                        ? 'bg-zinc-100 text-zinc-950'
+                        : 'text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {resolvedStyle.captionBgStyle === 'box' ? (
+              <div className="sm:col-span-7 flex items-center gap-2.5">
+                <label htmlFor="studio-caption-bg-color" className="sr-only">
+                  Caption box background color
                 </label>
                 <input
+                  id="studio-caption-bg-color"
+                  type="color"
+                  value={resolvedStyle.captionBgColor}
+                  onChange={(e) =>
+                    update({ captionBgColor: e.target.value.toUpperCase() })
+                  }
+                  className="h-9 w-11 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
+                />
+                <div className="flex-1">
+                  <div className="flex justify-between text-xs text-zinc-400 mb-1">
+                    <label htmlFor="studio-caption-bg-opacity">Box Opacity</label>
+                    <span className="font-mono tabular-nums">
+                      {Math.round(resolvedStyle.captionBgOpacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="studio-caption-bg-opacity"
+                    type="range"
+                    min={0.15}
+                    max={1}
+                    step={0.05}
+                    value={resolvedStyle.captionBgOpacity}
+                    onChange={(e) =>
+                      update({ captionBgOpacity: Number.parseFloat(e.target.value) })
+                    }
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="sm:col-span-7 text-xs text-zinc-500 pb-2">
+                {resolvedStyle.captionBgStyle === 'shadow'
+                  ? 'Renders sharp text stroke with a soft drop shadow.'
+                  : 'Clean text with stroke only — no background box or shadow.'}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <hr className="border-zinc-800" />
+
+        {/* 5. Text Positioning */}
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Text Positioning (9-Point Anchor & Safe Zones)
+              </h3>
+              <p className="text-xs text-zinc-400">
+                Place captions anywhere in the 9:16 frame and set 0–3s intro hook vertical anchor.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-medium text-zinc-400 whitespace-nowrap">
+                Intro Hook
+              </span>
+              <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'top', label: 'Top' },
+                    { id: 'center', label: 'Center' },
+                    { id: 'bottom', label: 'Bottom' },
+                  ] as Array<{ id: HookPosition; label: string }>
+                ).map((hp) => (
+                  <button
+                    key={hp.id}
+                    type="button"
+                    onClick={() => update({ hookPosition: hp.id })}
+                    className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      resolvedStyle.hookPosition === hp.id
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
+                        : 'text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    {hp.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 items-start">
+            {/* 3x3 ASS Alignment Grid */}
+            <div className="sm:col-span-5">
+              <span className="block text-xs font-medium text-zinc-300 mb-1.5">
+                Caption Anchor Grid (Alignment={resolvedStyle.captionAlignment})
+              </span>
+              <div
+                data-testid="caption-alignment-grid"
+                className="grid grid-cols-3 gap-1.5 rounded-md border border-zinc-800 bg-zinc-950 p-2"
+              >
+                {CAPTION_ALIGNMENT_GRID.map((cell) => {
+                  const active = resolvedStyle.captionAlignment === cell.alignment;
+                  return (
+                    <button
+                      key={cell.alignment}
+                      type="button"
+                      aria-label={cell.ariaLabel}
+                      aria-pressed={active}
+                      onClick={() => update({ captionAlignment: cell.alignment })}
+                      className={`rounded py-2 text-xs font-mono transition-colors ${
+                        active
+                          ? 'bg-amber-500 text-zinc-950 font-semibold'
+                          : 'bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {cell.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Safe Zone Presets + Vertical/Horizontal Margin Sliders */}
+            <div className="sm:col-span-7 space-y-3">
+              <div>
+                <span className="block text-xs font-medium text-zinc-300 mb-1.5">
+                  Shorts Safe-Zone Presets
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {TEXT_POSITION_PRESETS.map((preset) => {
+                    const active =
+                      resolvedStyle.captionAlignment === preset.alignment &&
+                      Math.abs(resolvedStyle.captionMarginTop - preset.marginV) <= 20;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          update({
+                            captionAlignment: preset.alignment,
+                            captionMarginTop: preset.marginV,
+                            captionMarginX: preset.marginX,
+                          })
+                        }
+                        className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'border-amber-500 bg-amber-500/15 text-amber-300'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs text-zinc-300 mb-1">
+                  <label htmlFor="studio-caption-margin">
+                    {resolvedStyle.captionAlignment >= 7
+                      ? 'Top Edge Margin'
+                      : resolvedStyle.captionAlignment <= 3
+                        ? 'Bottom Edge Margin'
+                        : 'Vertical Margin (Top/Bottom Anchors)'}
+                  </label>
+                  <span className="font-mono text-zinc-400 tabular-nums">
+                    {resolvedStyle.captionMarginTop}px
+                  </span>
+                </div>
+                <input
                   id="studio-caption-margin"
-                  type="number"
-                  min={40}
-                  max={400}
-                  value={config.captionMarginTop}
+                  type="range"
+                  min={20}
+                  max={620}
+                  step={10}
+                  disabled={
+                    resolvedStyle.captionAlignment >= 4 &&
+                    resolvedStyle.captionAlignment <= 6
+                  }
+                  value={resolvedStyle.captionMarginTop}
                   onChange={(e) =>
                     update({
-                      captionMarginTop: Number.parseInt(e.target.value || '120', 10),
+                      captionMarginTop: Number.parseInt(e.target.value, 10),
                     })
                   }
-                  className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-xs text-zinc-100 tabular-nums focus:border-amber-500 focus:outline-none"
+                  className="w-full accent-amber-500 disabled:opacity-40"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs text-zinc-300 mb-1">
+                  <label htmlFor="studio-caption-margin-x">
+                    Horizontal Safe Inset (L/R)
+                  </label>
+                  <span className="font-mono text-zinc-400 tabular-nums">
+                    {resolvedStyle.captionMarginX}px
+                  </span>
+                </div>
+                <input
+                  id="studio-caption-margin-x"
+                  type="range"
+                  min={16}
+                  max={260}
+                  step={8}
+                  value={resolvedStyle.captionMarginX}
+                  onChange={(e) =>
+                    update({
+                      captionMarginX: Number.parseInt(e.target.value, 10),
+                    })
+                  }
+                  className="w-full accent-amber-500"
                 />
               </div>
             </div>

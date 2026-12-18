@@ -205,6 +205,19 @@ export function validateBuildShortPayload(config: RenderConfig): string[] {
   if (config.bgMode === 'solid' && !/^#[0-9A-Fa-f]{6}$/.test(config.bgColor)) {
     errors.push('Solid background color must be a valid 6-digit hex code.');
   }
+  if (config.textColor && !/^#[0-9A-Fa-f]{6}$/.test(config.textColor)) {
+    errors.push('Caption text color must be a valid 6-digit hex code.');
+  }
+  if (config.outlineColor && !/^#[0-9A-Fa-f]{6}$/.test(config.outlineColor)) {
+    errors.push('Caption outline color must be a valid 6-digit hex code.');
+  }
+  if (
+    config.captionBgStyle === 'box' &&
+    config.captionBgColor &&
+    !/^#[0-9A-Fa-f]{6}$/.test(config.captionBgColor)
+  ) {
+    errors.push('Caption backdrop color must be a valid 6-digit hex code.');
+  }
   for (const overlay of config.overlays) {
     if (overlay.end <= overlay.start) {
       errors.push(`Timed overlay "${overlay.name}" end time must exceed start time.`);
@@ -222,6 +235,7 @@ export function buildCliPreviewCommand(projectSlug: string, config: RenderConfig
     `--range "${config.range}"`,
     `--quality ${config.quality}`,
     `--hook-text "${config.hookText.replace(/"/g, '\\"')}"`,
+    `--hook-pos ${config.hookPosition ?? 'center'}`,
   ];
 
   if (config.introMode === 'image' && config.hookImagePath) {
@@ -239,7 +253,27 @@ export function buildCliPreviewCommand(projectSlug: string, config: RenderConfig
 
   args.push(`--font "${config.font}"`);
   args.push(`--font-size ${config.fontSize}`);
+  args.push(`--font-weight ${config.fontWeight ?? 'bold'}`);
+  if (config.fontItalic) {
+    args.push('--italic');
+  }
+  if (config.textCase && config.textCase !== 'normal') {
+    args.push(`--text-case ${config.textCase}`);
+  }
+  args.push(`--text-color "${config.textColor ?? '#FFFFFF'}"`);
+  args.push(`--outline-color "${config.outlineColor ?? '#000000'}"`);
+  args.push(`--outline-width ${config.outlineWidth ?? 3}`);
+  args.push(`--caption-bg-style ${config.captionBgStyle ?? 'box'}`);
+  if ((config.captionBgStyle ?? 'box') === 'box') {
+    args.push(`--caption-bg-color "${config.captionBgColor ?? '#000000'}"`);
+    args.push(`--caption-bg-opacity ${config.captionBgOpacity ?? 0.65}`);
+  }
+  if (config.letterSpacing) {
+    args.push(`--letter-spacing ${config.letterSpacing}`);
+  }
+  args.push(`--caption-align ${config.captionAlignment ?? 8}`);
   args.push(`--caption-margin-top ${config.captionMarginTop}`);
+  args.push(`--caption-margin-x ${config.captionMarginX ?? 48}`);
 
   if (config.logoPath) {
     args.push(

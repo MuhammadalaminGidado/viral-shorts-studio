@@ -334,8 +334,21 @@ def default_render_config(source: dict[str, Any] | None) -> dict[str, Any]:
         "bgMode": "blur",
         "bgColor": "#0B0F19",
         "font": "Helvetica Neue",
-        "fontSize": 18,
+        "fontSize": 64,
         "captionMarginTop": 120,
+        "fontWeight": "bold",
+        "fontItalic": False,
+        "textCase": "normal",
+        "textColor": "#FFFFFF",
+        "outlineColor": "#000000",
+        "outlineWidth": 3,
+        "captionBgStyle": "box",
+        "captionBgColor": "#000000",
+        "captionBgOpacity": 0.65,
+        "letterSpacing": 0,
+        "captionAlignment": 8,
+        "captionMarginX": 48,
+        "hookPosition": "center",
         "srtContent": "",
         "logoPos": "bottom-center",
         "logoWidth": 260,
@@ -683,8 +696,21 @@ class RenderConfigReq(BaseModel):
     bgImageAssetId: str | None = None
     bgImagePath: str | None = None
     font: str = "Helvetica Neue"
-    fontSize: int = 18
+    fontSize: int = 64
     captionMarginTop: int = 120
+    fontWeight: Literal["normal", "bold", "black"] = "bold"
+    fontItalic: bool = False
+    textCase: Literal["normal", "uppercase", "lowercase"] = "normal"
+    textColor: str = "#FFFFFF"
+    outlineColor: str = "#000000"
+    outlineWidth: float = 3.0
+    captionBgStyle: Literal["none", "shadow", "box"] = "box"
+    captionBgColor: str = "#000000"
+    captionBgOpacity: float = 0.65
+    letterSpacing: int = 0
+    captionAlignment: int = 8
+    captionMarginX: int = 48
+    hookPosition: Literal["auto", "top", "center", "bottom"] = "center"
     srtContent: str = ""
     logoAssetId: str | None = None
     logoPath: str | None = None
@@ -1255,6 +1281,30 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
         str(req.fontSize),
         "--caption-margin-top",
         str(req.captionMarginTop),
+        "--font-weight",
+        req.fontWeight,
+        "--text-case",
+        req.textCase,
+        "--text-color",
+        req.textColor,
+        "--outline-color",
+        req.outlineColor,
+        "--outline-width",
+        str(req.outlineWidth),
+        "--caption-bg-style",
+        req.captionBgStyle,
+        "--caption-bg-color",
+        req.captionBgColor,
+        "--caption-bg-opacity",
+        str(req.captionBgOpacity),
+        "--letter-spacing",
+        str(req.letterSpacing),
+        "--caption-align",
+        str(req.captionAlignment),
+        "--caption-margin-x",
+        str(req.captionMarginX),
+        "--hook-pos",
+        req.hookPosition,
         "--logo-pos",
         req.logoPos,
         "--logo-width",
@@ -1265,6 +1315,8 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
         str(req.bgmDb),
     ]
 
+    if req.fontItalic:
+        cmd.append("--italic")
     if req.hookText:
         cmd.extend(["--hook-text", req.hookText])
     if req.introMode == "image":

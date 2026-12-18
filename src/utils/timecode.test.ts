@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCliPreviewCommand,
   formatSecondsToTimecode,
   formatSrt,
   getActiveCueAtRenderTime,
@@ -67,7 +68,7 @@ test('getActiveCueAtRenderTime respects 3.0s still intro window', () => {
   assert.equal(getActiveCueAtRenderTime(cues, 6.0), null);
 });
 
-test('validateBuildShortPayload catches invalid range and missing fields', () => {
+test('validateBuildShortPayload and buildCliPreviewCommand handle text styling and positioning', () => {
   const validConfig: RenderConfig = {
     sourceVideoId: 'src-1',
     sourcePath: 'source/ep42.mp4',
@@ -78,9 +79,19 @@ test('validateBuildShortPayload catches invalid range and missing fields', () =>
     hookAt: '04:20',
     bgMode: 'blur',
     bgColor: '#09090b',
-    font: 'Helvetica Neue',
+    font: 'Montserrat',
     fontSize: 64,
     captionMarginTop: 120,
+    fontWeight: 'black',
+    fontItalic: true,
+    textCase: 'uppercase',
+    textColor: '#FACC15',
+    outlineColor: '#000000',
+    outlineWidth: 4,
+    captionBgStyle: 'shadow',
+    captionAlignment: 2,
+    captionMarginX: 64,
+    hookPosition: 'top',
     srtContent: '',
     logoPos: 'bottom-center',
     logoWidth: 260,
@@ -93,6 +104,11 @@ test('validateBuildShortPayload catches invalid range and missing fields', () =>
   };
 
   assert.deepEqual(validateBuildShortPayload(validConfig), []);
+  const cli = buildCliPreviewCommand('ep-42', validConfig);
+  assert.match(cli, /--font "Montserrat"/);
+  assert.match(cli, /--caption-align 2/);
+  assert.match(cli, /--hook-pos top/);
+  assert.match(cli, /--text-case uppercase/);
 
   const broken = {
     ...validConfig,
@@ -100,7 +116,8 @@ test('validateBuildShortPayload catches invalid range and missing fields', () =>
     hookText: '',
     bgMode: 'solid' as const,
     bgColor: 'badhex',
+    textColor: 'nope',
   };
   const errors = validateBuildShortPayload(broken);
-  assert.equal(errors.length, 3);
+  assert.equal(errors.length, 4);
 });

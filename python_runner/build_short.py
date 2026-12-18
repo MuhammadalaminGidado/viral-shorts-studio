@@ -79,7 +79,30 @@ def parse_srt_blocks(srt_text: str) -> list[tuple[float, float, str]]:
     return cues
 
 
-def prepare_srt(srt_path: Path, hook_text_override: str | None = None) -> tuple[str, str, bool]:
+def hex_to_ass_color(hex_color: str, opacity: float = 1.0) -> str:
+    cleaned = (hex_color or "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", cleaned):
+        cleaned = "FFFFFF"
+    r, g, b = cleaned[0:2].upper(), cleaned[2:4].upper(), cleaned[4:6].upper()
+    clamped = max(0.0, min(1.0, float(opacity)))
+    alpha = round((1.0 - clamped) * 255)
+    return f"&H{alpha:02X}{b}{g}{r}"
+
+
+def apply_text_case(text: str, text_case: str) -> str:
+    if text_case == "uppercase":
+        return text.upper()
+    if text_case == "lowercase":
+        return text.lower()
+    return text
+
+
+def prepare_srt(
+    srt_path: Path,
+    hook_text_override: str | None = None,
+    text_case: str = "normal",
+    hook_position: str = "center",
+) -> tuple[str, str, bool]:
     raw_content = srt_path.read_text(encoding="utf-8-sig")
     cues = parse_srt_blocks(raw_content)
     if not cues:
@@ -94,17 +117,27 @@ def prepare_srt(srt_path: Path, hook_text_override: str | None = None) -> tuple[
     )
 
     if has_existing_hook:
-        hook_caption = hook_text_override or first_text
-        final_cues = [(0.0, HOOK_DURATION, hook_caption)] + cues[1:]
+        hook_caption = apply_text_case(hook_text_override or first_text, text_case)
+        rest_cues = [
+            (start, end, apply_text_case(text, text_case))
+            for start, end, text in cues[1:]
+        ]
         was_shifted = False
     else:
-        hook_caption = hook_text_override or "Watch what happens next..."
-        shifted_cues = [
-            (start + HOOK_DURATION, end + HOOK_DURATION, text)
+        hook_caption = apply_text_case(hook_text_override or "Watch what happens next...", text_case)
+        rest_cues = [
+            (start + HOOK_DURATION, end + HOOK_DURATION, apply_text_case(text, text_case))
             for start, end, text in cues
         ]
-        final_cues = [(0.0, HOOK_DURATION, hook_caption)] + shifted_cues
         was_shifted = True
+
+    hook_tag_map = {
+        "top": "{\\an8}",
+        "center": "{\\an5}",
+        "bottom": "{\\an2}",
+    }
+    hook_prefix = hook_tag_map.get(hook_position, "")
+    final_cues = [(0.0, HOOK_DURATION, f"{hook_prefix}{hook_caption}")] + rest_cues
 
     rendered_blocks = [
         f"{idx}\n{format_srt_timestamp(start)} --> {format_srt_timestamp(end)}\n{text}"
@@ -165,6 +198,19 @@ def build_short(
     font_name: str = "Helvetica Neue",
     font_size: int = 18,
     caption_margin_top: int = 120,
+    font_weight: str = "bold",
+    font_italic: bool = False,
+    text_case: str = "normal",
+    text_color: str = "#FFFFFF",
+    outline_color: str = "#000000",
+    outline_width: float = 3.0,
+    caption_bg_style: str = "box",
+    caption_bg_color: str = "#000000",
+    caption_bg_opacity: float = 0.65,
+    letter_spacing: int = 0,
+    caption_alignment: int = 8,
+    caption_margin_x: int = 48,
+    hook_position: str = "center",
     logo_path: Path | None = None,
     logo_pos: str = "bottom-center",
     logo_width: int = 260,
@@ -204,7 +250,12 @@ def build_short(
     still_ts = parse_timestamp(hook_at) if hook_at else min(start_sec + clip_duration * 0.75, end_sec - 0.5)
     still_ts = max(start_sec, min(still_ts, end_sec - 0.2))
 
-    normalized_srt, hook_caption, was_shifted = prepare_srt(srt_path, hook_text_override=hook_text)
+    normalized_srt, hook_caption, was_shifted = prepare_srt(
+        srt_path,
+        hook_text_override=hook_text,
+        text_case=text_case,
+        hook_position=hook_position,
+    )
     final_output = resolve_output_path(output_path, video_path, timestamp_range, project=project)
     thumb_path = final_output.with_name(f"{final_output.stem}_thumbnail.jpg")
 
@@ -219,8 +270,8 @@ def build_short(
         f"  Project:     {project or 'standalone'}\n"
         f"  Source:      {video_path.name} ({start_sec:.2f}s -> {end_sec:.2f}s)\n"
         f"  Layout:      framed 16:9 over '{effective_bg}' background\n"
-        f"  Captions:    top ({font_name}, size {round(font_size * scale_factor)})\n"
-        f"  Hook Intro:  {hook_image.name if hook_image else f'still frame @ {still_ts:.2f}s'} (no AI voiceover)\n"
+        f"  Captions:    align={caption_alignment} ({font_name}, size {round(font_size * scale_factor)}, bg={caption_bg_style})\n"
+        f"  Hook Intro:  {hook_image.name if hook_image else f'still frame @ {still_ts:.2f}s'} (pos={hook_position}, no AI voiceover)\n"
         f"  Output:      {final_output}"
     )
 
@@ -346,13 +397,40 @@ def build_short(
                 current_v = f"[v_ov_{ov_i}]"
 
         eff_font_sz = round(font_size * scale_factor)
-        eff_outline = max(2, round(2.5 * scale_factor))
         eff_margin_v = round(caption_margin_top * scale_factor)
+        eff_margin_h = round(caption_margin_x * scale_factor)
+        eff_spacing = round(letter_spacing * scale_factor)
+        eff_align = caption_alignment if 1 <= caption_alignment <= 9 else 8
+        is_bold = 1 if font_weight in ("bold", "black") else 0
+        is_italic = 1 if font_italic else 0
+        ass_primary = hex_to_ass_color(text_color, 1.0)
+
+        if caption_bg_style == "box":
+            border_style = 3
+            ass_outline = hex_to_ass_color(caption_bg_color, caption_bg_opacity)
+            ass_back = "&H00000000"
+            eff_outline_w = max(4, round(max(2.0, outline_width) * 1.8 * scale_factor))
+            eff_shadow = 0
+        elif caption_bg_style == "none":
+            border_style = 1
+            ass_outline = hex_to_ass_color(outline_color, 1.0)
+            ass_back = "&H00000000"
+            eff_outline_w = round(max(0.0, outline_width) * scale_factor, 1)
+            eff_shadow = 0
+        else:
+            border_style = 1
+            ass_outline = hex_to_ass_color(outline_color, 1.0)
+            ass_back = "&H88000000"
+            eff_outline_w = round(max(0.0, outline_width) * scale_factor, 1)
+            eff_shadow = 2
+
+        safe_font = font_name.replace(",", "").replace("'", "")
         subtitle_style = (
-            f"FontName={font_name},FontSize={eff_font_sz},Bold=1,"
-            f"PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-            f"BackColour=&H66000000,BorderStyle=1,"
-            f"Outline={eff_outline},Shadow=1,Alignment=8,MarginV={eff_margin_v}"
+            f"FontName={safe_font},FontSize={eff_font_sz},Bold={is_bold},Italic={is_italic},"
+            f"Spacing={eff_spacing},PrimaryColour={ass_primary},OutlineColour={ass_outline},"
+            f"BackColour={ass_back},BorderStyle={border_style},"
+            f"Outline={eff_outline_w},Shadow={eff_shadow},Alignment={eff_align},"
+            f"MarginV={eff_margin_v},MarginL={eff_margin_h},MarginR={eff_margin_h}"
         )
         filters.append(f"{current_v}subtitles=captions.srt:force_style='{subtitle_style}'[v_out]")
 
@@ -418,6 +496,19 @@ def main() -> None:
     parser.add_argument("--font", type=str, default="Helvetica Neue")
     parser.add_argument("--font-size", type=int, default=18)
     parser.add_argument("--caption-margin-top", type=int, default=120)
+    parser.add_argument("--font-weight", choices=["normal", "bold", "black"], default="bold")
+    parser.add_argument("--italic", action="store_true", default=False)
+    parser.add_argument("--text-case", choices=["normal", "uppercase", "lowercase"], default="normal")
+    parser.add_argument("--text-color", type=str, default="#FFFFFF")
+    parser.add_argument("--outline-color", type=str, default="#000000")
+    parser.add_argument("--outline-width", type=float, default=3.0)
+    parser.add_argument("--caption-bg-style", choices=["none", "shadow", "box"], default="box")
+    parser.add_argument("--caption-bg-color", type=str, default="#000000")
+    parser.add_argument("--caption-bg-opacity", type=float, default=0.65)
+    parser.add_argument("--letter-spacing", type=int, default=0)
+    parser.add_argument("--caption-align", type=int, choices=range(1, 10), default=8)
+    parser.add_argument("--caption-margin-x", type=int, default=48)
+    parser.add_argument("--hook-pos", choices=["auto", "top", "center", "bottom"], default="center")
 
     parser.add_argument("--logo", type=Path, default=None)
     parser.add_argument(
@@ -450,6 +541,19 @@ def main() -> None:
             font_name=args.font,
             font_size=args.font_size,
             caption_margin_top=args.caption_margin_top,
+            font_weight=args.font_weight,
+            font_italic=args.italic,
+            text_case=args.text_case,
+            text_color=args.text_color,
+            outline_color=args.outline_color,
+            outline_width=args.outline_width,
+            caption_bg_style=args.caption_bg_style,
+            caption_bg_color=args.caption_bg_color,
+            caption_bg_opacity=args.caption_bg_opacity,
+            letter_spacing=args.letter_spacing,
+            caption_alignment=args.caption_align,
+            caption_margin_x=args.caption_margin_x,
+            hook_position=args.hook_pos,
             logo_path=args.logo.expanduser().resolve() if args.logo else None,
             logo_pos=args.logo_pos,
             logo_width=args.logo_width,

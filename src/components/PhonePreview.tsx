@@ -1,5 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import type { AssetItem, LogoPosition, RenderConfig } from '../types/studio';
+import {
+  applyTextCase,
+  getHorizontalAlignFromAss,
+  getVerticalZoneFromAss,
+  hexWithAlphaRgba,
+  resolveCaptionStyle,
+} from '../utils/captionStyle';
 import {
   INTRO_STILL_DURATION_SECONDS,
   getActiveCueAtRenderTime,
@@ -30,6 +37,31 @@ function logoPositionClass(pos: LogoPosition): string {
   }
 }
 
+function buildOutlineTextShadow(
+  outlineColor: string,
+  outlinePx: number,
+  withDropShadow: boolean
+): string {
+  const shadows: string[] = [];
+  if (outlinePx > 0) {
+    const r = Math.max(1, Math.min(3, outlinePx));
+    shadows.push(
+      `${-r}px ${-r}px 0 ${outlineColor}`,
+      `${r}px ${-r}px 0 ${outlineColor}`,
+      `${-r}px ${r}px 0 ${outlineColor}`,
+      `${r}px ${r}px 0 ${outlineColor}`,
+      `0 ${-r}px 0 ${outlineColor}`,
+      `0 ${r}px 0 ${outlineColor}`,
+      `${-r}px 0 0 ${outlineColor}`,
+      `${r}px 0 0 ${outlineColor}`
+    );
+  }
+  if (withDropShadow) {
+    shadows.push('0 2px 6px rgba(0,0,0,0.92)');
+  }
+  return shadows.length > 0 ? shadows.join(', ') : 'none';
+}
+
 export function PhonePreview({
   config,
   sourceThumbnailUrl,
@@ -57,16 +89,94 @@ export function PhonePreview({
     (ov) => clampedTime >= ov.start && clampedTime <= ov.end
   );
 
-  // Scale canvas dimensions proportionally (preview frame is ~270px wide = 1/4 of 1080px)
+  const style = resolveCaptionStyle(config);
+
+  // Scale canvas dimensions proportionally (preview frame is 270px wide = 1/4 of 1080px)
   const previewScale = 270 / 1080;
-  const topCaptionOffsetPx = Math.round(config.captionMarginTop * previewScale);
-  const captionFontPx = Math.max(11, Math.round(config.fontSize * previewScale * 0.95));
+  const edgeMarginPx = Math.round(style.captionMarginTop * previewScale);
+  const horizMarginPx = Math.max(6, Math.round(style.captionMarginX * previewScale));
+  const captionFontPx = Math.max(10, Math.round(style.fontSize * previewScale * 0.95));
+  const outlinePreviewPx = Math.round(style.outlineWidth * previewScale * 1.4);
+  const letterSpacingPx = Number((style.letterSpacing * previewScale).toFixed(2));
   const logoWidthPx = Math.max(24, Math.round(config.logoWidth * previewScale));
+
+  const horizAlign = getHorizontalAlignFromAss(style.captionAlignment);
+  const vertZone = getVerticalZoneFromAss(style.captionAlignment);
+
+  const captionContainerStyle: CSSProperties = {
+    left: `${horizMarginPx}px`,
+    right: `${horizMarginPx}px`,
+    justifyContent:
+      horizAlign === 'left'
+        ? 'flex-start'
+        : horizAlign === 'right'
+          ? 'flex-end'
+          : 'center',
+    textAlign: horizAlign,
+    ...(vertZone === 'top'
+      ? { top: `${edgeMarginPx}px` }
+      : vertZone === 'bottom'
+        ? { bottom: `${edgeMarginPx}px` }
+        : { top: '50%', transform: 'translateY(-50%)' }),
+  };
+
+  const captionTextStyle: CSSProperties = {
+    fontFamily: style.cssFontFamily,
+    fontSize: `${captionFontPx}px`,
+    fontWeight:
+      style.fontWeight === 'black' ? 900 : style.fontWeight === 'bold' ? 700 : 500,
+    fontStyle: style.fontItalic ? 'italic' : 'normal',
+    color: style.textColor,
+    letterSpacing: `${letterSpacingPx}px`,
+    lineHeight: 1.2,
+    textShadow:
+      style.captionBgStyle === 'box'
+        ? 'none'
+        : buildOutlineTextShadow(
+            style.outlineColor,
+            outlinePreviewPx,
+            style.captionBgStyle === 'shadow'
+          ),
+    backgroundColor:
+      style.captionBgStyle === 'box'
+        ? hexWithAlphaRgba(style.captionBgColor, style.captionBgOpacity)
+        : 'transparent',
+  };
+
+  const introVertZone =
+    style.hookPosition === 'auto' ? vertZone : style.hookPosition;
+  const introAlignItems =
+    style.hookPosition === 'auto'
+      ? horizAlign === 'left'
+        ? 'flex-start'
+        : horizAlign === 'right'
+          ? 'flex-end'
+          : 'center'
+      : 'center';
+  const introContainerStyle: CSSProperties = {
+    left: `${horizMarginPx}px`,
+    right: `${horizMarginPx}px`,
+    alignItems: introAlignItems,
+    textAlign: style.hookPosition === 'auto' ? horizAlign : 'center',
+    ...(introVertZone === 'top'
+      ? { top: `${Math.max(20, edgeMarginPx)}px` }
+      : introVertZone === 'bottom'
+        ? { bottom: `${Math.max(24, edgeMarginPx)}px` }
+        : { top: '50%', transform: 'translateY(-50%)' }),
+  };
 
   const introSrc =
     config.introMode === 'image' && hookAsset?.previewUrl
       ? hookAsset.previewUrl
       : sourceThumbnailUrl;
+
+  const rawCaptionText =
+    activeCue?.text || cues[0]?.text || 'Caption Position Preview';
+  const renderedCaptionText = applyTextCase(rawCaptionText, style.textCase);
+  const renderedHookText = applyTextCase(
+    config.hookText || 'Opening Hook Caption',
+    style.textCase
+  );
 
   return (
     <div className="flex flex-col items-center">
@@ -147,7 +257,7 @@ export function PhonePreview({
 
         {/* Phase 1: 0.0s - 3.0s Still-Image Intro */}
         {isIntroPhase ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <div className="absolute inset-0">
             <MediaFallbackImage
               src={introSrc}
               alt="3.0s Still Intro Frame"
@@ -155,37 +265,35 @@ export function PhonePreview({
             />
             <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/30 to-black/70" />
             <div
-              className="relative z-10 px-5 text-center"
-              style={{ fontFamily: config.font }}
+              data-testid="preview-intro-hook"
+              className="absolute z-20 flex flex-col"
+              style={introContainerStyle}
             >
               <div
-                className="inline-block rounded bg-amber-500/95 px-3 py-1.5 font-bold uppercase tracking-tight text-zinc-950 shadow-lg"
-                style={{ fontSize: `${Math.max(13, captionFontPx)}px`, lineHeight: 1.2 }}
+                className="inline-block rounded px-2.5 py-1.5"
+                style={{
+                  ...captionTextStyle,
+                  fontSize: `${Math.max(13, captionFontPx)}px`,
+                }}
               >
-                {config.hookText || 'Opening Hook Caption'}
+                {renderedHookText}
               </div>
-              <p className="mt-2 font-mono text-[10px] text-zinc-300">
+              <p className="mt-1.5 font-mono text-[10px] text-zinc-300 drop-shadow">
                 Still Intro · Tension Riser + Bass Hit
               </p>
             </div>
           </div>
         ) : (
           <>
-            {/* Top Captions (Alignment=8) */}
+            {/* Positioned Captions (9-point ASS alignment + margins) */}
             <div
-              className="absolute inset-x-3 z-20 flex justify-center text-center pointer-events-none"
-              style={{
-                top: `${topCaptionOffsetPx}px`,
-                fontFamily: config.font,
-              }}
+              data-testid="preview-caption-layer"
+              data-alignment={style.captionAlignment}
+              className="absolute z-20 flex pointer-events-none"
+              style={captionContainerStyle}
             >
-              <div
-                className="px-2.5 py-1 rounded bg-black/55 text-white font-bold drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] leading-tight"
-                style={{ fontSize: `${captionFontPx}px` }}
-              >
-                {activeCue?.text ||
-                  cues[0]?.text ||
-                  'Top SRT Caption Preview'}
+              <div className="px-2.5 py-1 rounded max-w-full break-words" style={captionTextStyle}>
+                {renderedCaptionText}
               </div>
             </div>
 
