@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HOOK_DURATION = 3.0
+PROJECTS_ROOT = Path.home() / "Desktop" / "shorts_projects"
+FALLBACK_OUTPUT_DIR = Path.home() / "Desktop" / "clips"
+
+
+def parse_timestamp(ts: str) -> float:
+    ts = ts.strip().replace(",", ".")
+    parts = ts.split(":")
+    try:
+        if len(parts) == 1:
+            return float(parts[0])
+        elif len(parts) == 2:
+            return int(parts[0]) * 60 + float(parts[1])
+        elif len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    except ValueError:
+        pass
+    raise ValueError(f"Invalid timestamp format: '{ts}'. Use MM:SS, HH:MM:SS, or seconds.")
+
+
+def format_srt_timestamp(seconds: float) -> str:
+    total_ms = max(0, round(seconds * 1000))
+    hours, rem = divmod(total_ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    secs, ms = divmod(rem, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
+
+
+def parse_range(range_str: str) -> tuple[float, float]:
+    cleaned = re.sub(r"\s+(?:to|–|—)\s+", "-", range_str.strip(), flags=re.IGNORECASE)
+    cleaned = cleaned.replace("–", "-").replace("—", "-")
+    parts = [p.strip() for p in cleaned.split("-") if p.strip()]
+    if len(parts) != 2:
+        raise ValueError(f"Invalid timestamp range: '{range_str}'. Expected '23:18-24:11'.")
+    start_sec = parse_timestamp(parts[0])
+    end_sec = parse_timestamp(parts[1])
+    if end_sec <= start_sec:
+        raise ValueError(f"End timestamp ({parts[1]}) must be greater than start ({parts[0]}).")
+    return start_sec, end_sec
+
+
+def parse_overlay_spec(spec: str) -> tuple[Path, float, float]:
+    if "@" not in spec:
+        raise ValueError(f"Invalid overlay format: '{spec}'. Expected 'image.png@START-END'.")
+    path_part, time_part = spec.rsplit("@", 1)
+    img_path = Path(path_part).expanduser().resolve()
+    if not img_path.is_file():
+        raise FileNotFoundError(f"Overlay image not found: {img_path}")
+    start_s, end_s = parse_range(time_part)
+    return img_path, start_s, end_s
+
+
+def parse_srt_blocks(srt_text: str) -> list[tuple[float, float, str]]:
+    blocks = re.split(r"\r?\n\r?\n", srt_text.strip())
+    cues: list[tuple[float, float, str]] = []
+    time_re = re.compile(
+        r"(\d{2}:\d{2}:\d{2}[,\.]\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}[,\.]\d{3})"
+    )
+    for block in blocks:
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if len(lines) < 3:
+            continue
+        match = time_re.match(lines[1])
+        if not match:
+            continue
+        start = parse_timestamp(match.group(1))
+        end = parse_timestamp(match.group(2))
+        text = "\n".join(lines[2:])
+        cues.append((start, end, text))
+    return cues
+
+
+def prepare_srt(srt_path: Path, hook_text_override: str | None = None) -> tuple[str, str, bool]:
+    raw_content = srt_path.read_text(encoding="utf-8-sig")
+    cues = parse_srt_blocks(raw_content)
+    if not cues:
+        raise ValueError(f"No valid subtitle cues found in {srt_path}")
+
+    first_start, first_end, first_text = cues[0]
+    has_existing_hook = (
+        len(cues) > 1
+        and first_start <= 0.2
+        and abs((first_end - first_start) - HOOK_DURATION) <= 0.6
+        and cues[1][0] >= (HOOK_DURATION - 0.3)
+    )
+
+    if has_existing_hook:
+        hook_caption = hook_text_override or first_text
+        final_cues = [(0.0, HOOK_DURATION, hook_caption)] + cues[1:]
+        was_shifted = False
+    else:
+        hook_caption = hook_text_override or "Watch what happens next..."
+        shifted_cues = [
+            (start + HOOK_DURATION, end + HOOK_DURATION, text)
+            for start, end, text in cues
+        ]
+        final_cues = [(0.0, HOOK_DURATION, hook_caption)] + shifted_cues
+        was_shifted = True
+
+    rendered_blocks = [
+        f"{idx}\n{format_srt_timestamp(start)} --> {format_srt_timestamp(end)}\n{text}"
+        for idx, (start, end, text) in enumerate(final_cues, start=1)
+    ]
+    return "\n\n".join(rendered_blocks) + "\n", hook_caption, was_shifted
+
+
+def run(cmd: list[str], cwd: Path | None = None) -> None:
+    subprocess.run(cmd, cwd=cwd, check=True)
+
+
+def get_duration(video_path: Path) -> float:
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(video_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return float(result.stdout.strip())
+
+
+def resolve_output_path(
+    output: Path | None,
+    video_path: Path,
+    timestamp_range: str,
+    project: str | None = None,
+) -> Path:
+    base_dir = (PROJECTS_ROOT / project / "output") if project else FALLBACK_OUTPUT_DIR
+    base_dir.mkdir(parents=True, exist_ok=True)
+    if output is None:
+        safe_tag = re.sub(r"[^0-9A-Za-z_-]+", "_", timestamp_range.strip()).strip("_")
+        return base_dir / f"{video_path.stem}_{safe_tag}_short.mp4"
+    if output.parent == Path("."):
+        return base_dir / output.name
+    resolved = output.expanduser().resolve()
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    return resolved
+
+
+def build_short(
+    video_path: Path,
+    srt_path: Path,
+    timestamp_range: str,
+    project: str | None = None,
+    output_path: Path | None = None,
+    hook_text: str | None = None,
+    hook_at: str | None = None,
+    hook_image: Path | None = None,
+    bg_mode: str = "blur",
+    bg_image: Path | None = None,
+    bg_color: str = "#0B0F19",
+    font_name: str = "Helvetica Neue",
+    font_size: int = 18,
+    caption_margin_top: int = 120,
+    logo_path: Path | None = None,
+    logo_pos: str = "bottom-center",
+    logo_width: int = 260,
+    logo_opacity: float = 0.95,
+    overlays: list[tuple[Path, float, float]] | None = None,
+    bgm_path: Path | None = None,
+    bgm_db: float = -21.0,
+    quality: str = "1080p",
+) -> Path:
+    for path, label in (
+        (video_path, "Video"),
+        (srt_path, "Caption"),
+        (hook_image, "Hook image"),
+        (bg_image, "Background image"),
+        (logo_path, "Logo"),
+        (bgm_path, "BGM"),
+    ):
+        if path is not None and not path.is_file():
+            raise FileNotFoundError(f"{label} file not found: {path}")
+
+    for tool in ("ffmpeg", "ffprobe"):
+        if shutil.which(tool) is None:
+            raise RuntimeError(f"Required tool '{tool}' is not installed or not in PATH.")
+
+    start_sec, end_sec = parse_range(timestamp_range)
+    clip_duration = end_sec - start_sec
+    if clip_duration < 3.0:
+        raise ValueError(f"Clip duration ({clip_duration:.1f}s) is too short; minimum is 3.0s.")
+
+    video_duration = get_duration(video_path)
+    if end_sec > video_duration + 0.5:
+        raise ValueError(
+            f"End timestamp ({end_sec:.1f}s) exceeds video duration ({video_duration:.1f}s)."
+        )
+    end_sec = min(end_sec, video_duration)
+
+    still_ts = parse_timestamp(hook_at) if hook_at else min(start_sec + clip_duration * 0.75, end_sec - 0.5)
+    still_ts = max(start_sec, min(still_ts, end_sec - 0.2))
+
+    normalized_srt, hook_caption, was_shifted = prepare_srt(srt_path, hook_text_override=hook_text)
+    final_output = resolve_output_path(output_path, video_path, timestamp_range, project=project)
+    thumb_path = final_output.with_name(f"{final_output.stem}_thumbnail.jpg")
+
+    is_2k = quality.lower() == "2k"
+    out_w, out_h = (1440, 2560) if is_2k else (1080, 1920)
+    scale_factor = 1440 / 1080 if is_2k else 1.0
+    hook_frames = int(HOOK_DURATION * 30)
+    effective_bg = "image" if bg_image else bg_mode
+
+    print(
+        f"Building Short ({quality.upper()} {out_w}x{out_h}):\n"
+        f"  Project:     {project or 'standalone'}\n"
+        f"  Source:      {video_path.name} ({start_sec:.2f}s -> {end_sec:.2f}s)\n"
+        f"  Layout:      framed 16:9 over '{effective_bg}' background\n"
+        f"  Captions:    top ({font_name}, size {round(font_size * scale_factor)})\n"
+        f"  Hook Intro:  {hook_image.name if hook_image else f'still frame @ {still_ts:.2f}s'} (no AI voiceover)\n"
+        f"  Output:      {final_output}"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="yt_short_") as tmp:
+        tmp_dir = Path(tmp)
+        riser = tmp_dir / "riser.wav"
+        hit = tmp_dir / "hit.wav"
+        local_srt = tmp_dir / "captions.srt"
+        local_srt.write_text(normalized_srt, encoding="utf-8")
+
+        run([
+            "ffmpeg", "-y", "-f", "lavfi",
+            "-i", "anoisesrc=d=3.0:c=pink:r=48000:a=0.14",
+            "-af", "highpass=f=200,lowpass=f=4000,afade=t=in:ss=0:d=2.6,afade=t=out:st=2.85:d=0.15",
+            str(riser),
+        ])
+        run([
+            "ffmpeg", "-y", "-f", "lavfi",
+            "-i", "sine=f=65:d=0.45:r=48000",
+            "-af", "afade=t=out:st=0.05:d=0.40,volume=0.85",
+            str(hit),
+        ])
+
+        if hook_image:
+            hook_input_args = ["-loop", "1", "-t", f"{HOOK_DURATION:.2f}", "-i", str(hook_image)]
+            hook_raw_filter = (
+                f"[0:v]fps=30,scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                f"eq=brightness=-0.04:contrast=1.06,trim=duration={HOOK_DURATION:.2f},setpts=PTS-STARTPTS[raw_hook]"
+            )
+        else:
+            hook_input_args = ["-ss", f"{still_ts:.3f}", "-t", "0.5", "-i", str(video_path)]
+            hook_raw_filter = (
+                f"[0:v]select='eq(n,0)',fps=30,loop=loop={hook_frames - 1}:size=1:start=0,"
+                f"setpts=N/(30*TB),eq=brightness=-0.04:contrast=1.06,"
+                f"trim=duration={HOOK_DURATION:.2f},setpts=PTS-STARTPTS[raw_hook]"
+            )
+
+        inputs: list[str] = [
+            *hook_input_args,
+            "-ss", f"{start_sec:.3f}", "-to", f"{end_sec:.3f}", "-i", str(video_path),
+            "-i", str(riser),
+            "-i", str(hit),
+        ]
+        next_idx = 4
+
+        filters: list[str] = [
+            hook_raw_filter,
+            f"[1:v]fps=30,scale={out_w}:-2:flags=lanczos,setpts=PTS-STARTPTS[fg_main_pre]",
+            f"[raw_hook]scale={out_w}:-2:flags=lanczos,setpts=PTS-STARTPTS[fg_hook_pre]",
+        ]
+
+        total_dur = HOOK_DURATION + clip_duration
+        if effective_bg == "image" and bg_image:
+            inputs.extend(["-loop", "1", "-t", f"{total_dur:.2f}", "-i", str(bg_image)])
+            bg_idx = next_idx
+            next_idx += 1
+            filters.extend([
+                f"[{bg_idx}:v]fps=30,scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={out_w}:{out_h},eq=brightness=-0.15:contrast=1.05[bg_base]",
+                "[fg_hook_pre][fg_main_pre]concat=n=2:v=1:a=0[fg_cat]",
+                "[bg_base][fg_cat]overlay=(W-w)/2:(H-h)/2:shortest=1[v_base]",
+            ])
+        elif effective_bg == "solid":
+            hex_color = bg_color if bg_color.startswith("#") else f"#{bg_color}"
+            filters.extend([
+                f"color=c={hex_color}:s={out_w}x{out_h}:r=30:d={total_dur:.2f}[bg_base]",
+                "[fg_hook_pre][fg_main_pre]concat=n=2:v=1:a=0[fg_cat]",
+                "[bg_base][fg_cat]overlay=(W-w)/2:(H-h)/2:shortest=1[v_base]",
+            ])
+        else:
+            filters.extend([
+                "[fg_hook_pre]split=2[h_fg][h_bg_src]",
+                f"[h_bg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={out_w}:{out_h},boxblur=24:4,eq=brightness=-0.18:saturation=1.15[h_bg]",
+                "[h_bg][h_fg]overlay=(W-w)/2:(H-h)/2[v_hook]",
+                "[fg_main_pre]split=2[m_fg][m_bg_src]",
+                f"[m_bg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={out_w}:{out_h},boxblur=24:4,eq=brightness=-0.18:saturation=1.15[m_bg]",
+                "[m_bg][m_fg]overlay=(W-w)/2:(H-h)/2[v_main]",
+                "[v_hook][v_main]concat=n=2:v=1:a=0[v_base]",
+            ])
+
+        current_v = "[v_base]"
+
+        if logo_path:
+            inputs.extend(["-i", str(logo_path)])
+            logo_idx = next_idx
+            next_idx += 1
+
+            margin_x = round(60 * scale_factor)
+            margin_top = round(140 * scale_factor)
+            margin_bot = round(360 * scale_factor)
+            pos_map = {
+                "bottom-center": f"(W-w)/2:H-h-{margin_bot}",
+                "bottom-left": f"{margin_x}:H-h-{margin_bot}",
+                "top-right": f"W-w-{margin_x}:{margin_top}",
+                "top-left": f"{margin_x}:{margin_top}",
+                "top-center": f"(W-w)/2:{margin_top}",
+            }
+            coords = pos_map.get(logo_pos, f"(W-w)/2:H-h-{margin_bot}")
+            scaled_logo_w = round(logo_width * scale_factor)
+            filters.append(
+                f"[{logo_idx}:v]scale={scaled_logo_w}:-1:flags=lanczos,"
+                f"format=rgba,colorchannelmixer=aa={logo_opacity:.2f}[logo_scaled]"
+            )
+            filters.append(f"{current_v}[logo_scaled]overlay={coords}[v_logo]")
+            current_v = "[v_logo]"
+
+        if overlays:
+            max_ov_w = round(760 * scale_factor)
+            ov_y = round(240 * scale_factor)
+            for ov_i, (ov_path, ov_start, ov_end) in enumerate(overlays):
+                inputs.extend(["-i", str(ov_path)])
+                ov_idx = next_idx
+                next_idx += 1
+                filters.append(
+                    f"[{ov_idx}:v]scale='min({max_ov_w},iw)':-1:flags=lanczos,format=rgba[ov_{ov_i}]"
+                )
+                filters.append(
+                    f"{current_v}[ov_{ov_i}]overlay=(W-w)/2:{ov_y}:"
+                    f"enable='between(t,{ov_start:.2f},{ov_end:.2f})'[v_ov_{ov_i}]"
+                )
+                current_v = f"[v_ov_{ov_i}]"
+
+        eff_font_sz = round(font_size * scale_factor)
+        eff_outline = max(2, round(2.5 * scale_factor))
+        eff_margin_v = round(caption_margin_top * scale_factor)
+        subtitle_style = (
+            f"FontName={font_name},FontSize={eff_font_sz},Bold=1,"
+            f"PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+            f"BackColour=&H66000000,BorderStyle=1,"
+            f"Outline={eff_outline},Shadow=1,Alignment=8,MarginV={eff_margin_v}"
+        )
+        filters.append(f"{current_v}subtitles=captions.srt:force_style='{subtitle_style}'[v_out]")
+
+        filters.extend([
+            "[3:a]adelay=2850|2850[hit_del]",
+            "[2:a][hit_del]amix=inputs=2:duration=first:normalize=0,"
+            "aresample=48000,aformat=channel_layouts=stereo[a_hook]",
+            "[1:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a_main]",
+            "[a_hook][a_main]concat=n=2:v=0:a=1[a_voice]",
+        ])
+        current_a = "[a_voice]"
+
+        if bgm_path:
+            inputs.extend(["-stream_loop", "-1", "-i", str(bgm_path)])
+            bgm_idx = next_idx
+            next_idx += 1
+            filters.append(
+                f"[{bgm_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume={bgm_db}dB[a_bgm]"
+            )
+            filters.append(f"{current_a}[a_bgm]amix=inputs=2:duration=first:normalize=0[a_out]")
+        else:
+            filters.append(f"{current_a}anull[a_out]")
+
+        run(
+            [
+                "ffmpeg", "-y", *inputs,
+                "-filter_complex", ";".join(filters),
+                "-map", "[v_out]", "-map", "[a_out]",
+                "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                "-crf", "15" if is_2k else "16", "-preset", "slow",
+                "-c:a", "aac", "-b:a", "256k",
+                str(final_output),
+            ],
+            cwd=tmp_dir,
+        )
+
+    run([
+        "ffmpeg", "-y", "-ss", "0.5", "-i", str(final_output),
+        "-frames:v", "1", "-q:v", "2", str(thumb_path),
+    ])
+
+    print(f"Done -> {final_output}\nThumbnail -> {thumb_path}")
+    return final_output
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Render a framed 9:16 YouTube Short with background, top captions, and still-image intro."
+    )
+    parser.add_argument("video", type=Path, help="Path to source video file")
+    parser.add_argument("captions", type=Path, help="Path to .srt caption file")
+    parser.add_argument("range", type=str, help="Timestamp range (e.g. '23:18-24:11')")
+    parser.add_argument("-p", "--project", type=str, default=None, help="Project folder slug (outputs to project/output/)")
+    parser.add_argument("-o", "--output", type=Path, default=None, help="Output filename or path")
+    parser.add_argument("--hook-text", type=str, default=None, help="Opening caption over the still intro")
+    parser.add_argument("--hook-at", type=str, default=None, help="Timestamp in source for the still frame")
+    parser.add_argument("--hook-image", type=Path, default=None, help="Custom still image for intro/thumbnail")
+    parser.add_argument("--quality", choices=["1080p", "2k"], default="1080p")
+
+    parser.add_argument("--bg-mode", choices=["blur", "solid", "image"], default="blur")
+    parser.add_argument("--bg-image", type=Path, default=None)
+    parser.add_argument("--bg-color", type=str, default="#0B0F19")
+    parser.add_argument("--font", type=str, default="Helvetica Neue")
+    parser.add_argument("--font-size", type=int, default=18)
+    parser.add_argument("--caption-margin-top", type=int, default=120)
+
+    parser.add_argument("--logo", type=Path, default=None)
+    parser.add_argument(
+        "--logo-pos",
+        choices=["bottom-center", "bottom-left", "top-right", "top-left", "top-center"],
+        default="bottom-center",
+    )
+    parser.add_argument("--logo-width", type=int, default=260)
+    parser.add_argument("--logo-opacity", type=float, default=0.95)
+    parser.add_argument("--overlay", action="append", default=[])
+    parser.add_argument("--bgm", type=Path, default=None)
+    parser.add_argument("--bgm-db", type=float, default=-21.0)
+
+    args = parser.parse_args()
+
+    try:
+        parsed_overlays = [parse_overlay_spec(spec) for spec in args.overlay]
+        build_short(
+            video_path=args.video.expanduser().resolve(),
+            srt_path=args.captions.expanduser().resolve(),
+            timestamp_range=args.range,
+            project=args.project,
+            output_path=args.output,
+            hook_text=args.hook_text,
+            hook_at=args.hook_at,
+            hook_image=args.hook_image.expanduser().resolve() if args.hook_image else None,
+            bg_mode=args.bg_mode,
+            bg_image=args.bg_image.expanduser().resolve() if args.bg_image else None,
+            bg_color=args.bg_color,
+            font_name=args.font,
+            font_size=args.font_size,
+            caption_margin_top=args.caption_margin_top,
+            logo_path=args.logo.expanduser().resolve() if args.logo else None,
+            logo_pos=args.logo_pos,
+            logo_width=args.logo_width,
+            logo_opacity=args.logo_opacity,
+            overlays=parsed_overlays,
+            bgm_path=args.bgm.expanduser().resolve() if args.bgm else None,
+            bgm_db=args.bgm_db,
+            quality=args.quality,
+        )
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
