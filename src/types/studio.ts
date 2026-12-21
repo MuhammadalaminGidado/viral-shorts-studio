@@ -38,6 +38,8 @@ export type AssetScope = 'project' | 'shared';
 
 export type WorkspaceTab = 'source' | 'analysis' | 'studio' | 'assets' | 'outputs';
 
+export type BrowserCookieSource = '' | 'chrome' | 'safari' | 'firefox' | 'edge' | 'brave';
+
 export interface SourceVideo {
   id: string;
   filename: string;
@@ -49,7 +51,9 @@ export interface SourceVideo {
   sizeMb: number;
   thumbnailUrl: string;
   youtubeUrl?: string;
-  origin?: 'youtube' | 'local';
+  sourceUrl?: string;
+  sourcePlatform?: string;
+  origin?: 'youtube' | 'gdrive' | 'web' | 'direct' | 'local';
   localDiskPath?: string;
   localPreviewUrl?: string;
   downloadedAt: string;
@@ -229,6 +233,7 @@ export interface DownloadRequest {
   quality: VideoQuality;
   range?: string;
   output?: string;
+  cookiesBrowser?: BrowserCookieSource;
 }
 
 export interface CreateProjectRequest {

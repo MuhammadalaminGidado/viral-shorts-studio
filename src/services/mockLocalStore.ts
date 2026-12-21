@@ -22,6 +22,7 @@ import {
   sanitizeVideoFilename,
   slugifyProjectName,
 } from '../utils/timecode';
+import { deriveMockDownloadFilename, detectSourcePlatform } from '../utils/sourcePlatform';
 
 const STORAGE_KEY_PROJECTS = 'vss_projects_v1';
 const STORAGE_KEY_SHARED_ASSETS = 'vss_shared_assets_v1';
@@ -221,16 +222,20 @@ export const mockLocalStore = {
   },
 
   downloadVideo(projectId: string, req: DownloadRequest): SourceVideo {
-    const cleanOutput = (req.output ?? '').trim();
-    const filename =
-      cleanOutput ||
-      `${projectId}_${req.quality}${req.range ? `_${req.range.replace(/[:]/g, '')}` : ''}.mp4`;
+    const info = detectSourcePlatform(req.url);
+    const filename = deriveMockDownloadFilename(
+      projectId,
+      req.url,
+      req.quality,
+      req.range,
+      req.output
+    );
     const durationSec = req.range ? Math.max(15, parseRangeToDuration(req.range)) : 2480;
 
     const video: SourceVideo = {
       id: `src-${Date.now()}`,
-      filename: filename.endsWith('.mp4') ? filename : `${filename}.mp4`,
-      relativePath: `source/${filename.endsWith('.mp4') ? filename : `${filename}.mp4`}`,
+      filename,
+      relativePath: `source/${filename}`,
       resolution: resolutionLabelForQuality(req.quality),
       quality: req.quality,
       durationSeconds: durationSec,
@@ -238,8 +243,10 @@ export const mockLocalStore = {
       sizeMb: req.quality === '4k' ? 2840 : req.quality === '2k' ? 1420 : req.quality === '1080p' ? 680 : 340,
       thumbnailUrl: GENERATED_IMAGES.podcastThumb,
       youtubeUrl: req.url,
+      sourceUrl: req.url,
+      sourcePlatform: info.platform,
       downloadedAt: new Date().toISOString(),
-      origin: 'youtube',
+      origin: info.origin,
     };
 
     this.updateProjectData(projectId, (p) => ({

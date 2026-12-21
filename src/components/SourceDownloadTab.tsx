@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Download, Eye, Film, FolderInput, Sliders, Sparkles, Upload } from 'lucide-react';
 import type {
+  BrowserCookieSource,
   DownloadRequest,
   LocalSourceUploadRequest,
   ProjectData,
@@ -8,6 +9,11 @@ import type {
   VideoQuality,
 } from '../types/studio';
 import { formatSecondsToTimecode, inferQualityFromDimensions, isValidTimeRange, sanitizeVideoFilename } from '../utils/timecode';
+import {
+  BROWSER_COOKIE_OPTIONS,
+  detectSourcePlatform,
+  formatSourceOriginLabel,
+} from '../utils/sourcePlatform';
 import { validateBrowserMediaSize } from '../utils/audioExtractor';
 import type { ProgressUpdate } from '../utils/processProgress';
 import { MediaFallbackImage } from './MediaFallbackImage';
@@ -27,7 +33,7 @@ interface SourceDownloadTabProps {
   onSendToStudio: (video: SourceVideo) => void;
 }
 
-type SourceInputMode = 'youtube' | 'local';
+type SourceInputMode = 'url' | 'local';
 
 interface StagedLocalVideo {
   file: File;
@@ -145,14 +151,18 @@ export function SourceDownloadTab({
   onAnalyzeSource,
   onSendToStudio,
 }: SourceDownloadTabProps) {
-  const [mode, setMode] = useState<SourceInputMode>('youtube');
+  const [mode, setMode] = useState<SourceInputMode>('url');
 
-  // YouTube download state
+  // URL download state (YouTube, Google Drive, direct media, or any yt-dlp site)
   const [url, setUrl] = useState(project.youtubeUrl || '');
   const [quality, setQuality] = useState<VideoQuality>('1080p');
   const [range, setRange] = useState('');
   const [outputFilename, setOutputFilename] = useState('');
+  const [cookiesBrowser, setCookiesBrowser] = useState<BrowserCookieSource>('');
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const detectedSource = detectSourcePlatform(url);
+  const hasUrlInput = Boolean(url.trim());
 
   // Local filesystem upload state (staged first, explicit upload button required)
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -172,15 +182,22 @@ export function SourceDownloadTab({
     setDiskQuality('1080p');
     setPreviewSource(null);
     setPreviewStaged(false);
+    setValidationError(null);
     if (localFileInputRef.current) {
       localFileInputRef.current.value = '';
     }
   }, [project.id, project.youtubeUrl]);
 
-  const handleYoutubeSubmit = (e: FormEvent) => {
+  const handleUrlSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!url.trim()) {
-      setValidationError('Paste a valid YouTube URL before downloading.');
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl) {
+      setValidationError('Paste a valid video URL (YouTube, Google Drive, Vimeo, X, TikTok, or direct MP4/MOV) before downloading.');
+      return;
+    }
+    const info = detectSourcePlatform(trimmedUrl);
+    if (!info.valid) {
+      setValidationError(info.error || 'Enter a valid http:// or https:// video URL.');
       return;
     }
     if (range.trim() && !isValidTimeRange(range.trim())) {
@@ -189,10 +206,11 @@ export function SourceDownloadTab({
     }
     setValidationError(null);
     onDownload({
-      url: url.trim(),
+      url: trimmedUrl,
       quality,
       range: range.trim() || undefined,
       output: outputFilename.trim() || undefined,
+      cookiesBrowser: cookiesBrowser || undefined,
     });
   };
 
@@ -269,13 +287,13 @@ export function SourceDownloadTab({
         <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
           <div>
             <h2 className="text-base font-semibold text-zinc-100">
-              {mode === 'youtube' ? 'Download Source Video' : 'Import Local Source Video'}
+              {mode === 'url' ? 'Download Source Video' : 'Import Local Source Video'}
             </h2>
             <p className="mt-1 text-xs text-zinc-400">
-              {mode === 'youtube' ? (
+              {mode === 'url' ? (
                 <>
-                  Runs <span className="font-mono text-zinc-300">download_video.py</span>{' '}
-                  via yt-dlp + deno + ffmpeg into{' '}
+                  Supports YouTube, Google Drive links, direct MP4/MOV URLs, and 1,000+ yt-dlp sites via{' '}
+                  <span className="font-mono text-zinc-300">download_video.py</span> into{' '}
                   <span className="font-mono text-zinc-300">{project.folderPath}/source/</span>
                 </>
               ) : (
@@ -295,16 +313,16 @@ export function SourceDownloadTab({
             <button
               type="button"
               onClick={() => {
-                setMode('youtube');
+                setMode('url');
                 setValidationError(null);
               }}
               className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'youtube'
+                mode === 'url'
                   ? 'bg-zinc-100 text-zinc-950'
                   : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
-              YouTube URL
+              Video URL
             </button>
             <button
               type="button"
@@ -323,23 +341,46 @@ export function SourceDownloadTab({
           </div>
         </div>
 
-        {mode === 'youtube' ? (
-          <form key="youtube-source-form" onSubmit={handleYoutubeSubmit} className="grid grid-cols-1 gap-4 md:grid-cols-12">
+        {mode === 'url' ? (
+          <form key="url-source-form" noValidate onSubmit={handleUrlSubmit} className="grid grid-cols-1 gap-4 md:grid-cols-12">
             <div className="md:col-span-6">
-              <label
-                htmlFor="source-youtube-url"
-                className="block text-xs font-medium text-zinc-300 mb-1.5"
-              >
-                YouTube Video URL
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="source-video-url"
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  Video URL
+                </label>
+                {hasUrlInput ? (
+                  <span
+                    data-testid="detected-source-platform"
+                    className={`text-[11px] font-medium ${
+                      detectedSource.valid ? 'text-amber-400' : 'text-red-400'
+                    }`}
+                  >
+                    Detected: {detectedSource.platform}
+                    {detectedSource.gdriveFileId ? ' (file ID ready)' : ''}
+                  </span>
+                ) : null}
+              </div>
               <input
-                id="source-youtube-url"
-                type="url"
-                placeholder="https://www.youtube.com/watch?v=..."
+                id="source-video-url"
+                type="text"
+                inputMode="url"
+                autoComplete="off"
+                placeholder="YouTube, Google Drive, Vimeo, X, TikTok, or direct .mp4 URL"
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  if (validationError) setValidationError(null);
+                }}
                 className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-amber-500 focus:outline-none"
               />
+              {hasUrlInput && detectedSource.hint && detectedSource.valid ? (
+                <p className="mt-1.5 text-[11px] text-zinc-400" data-testid="source-platform-hint">
+                  {detectedSource.hint}
+                </p>
+              ) : null}
             </div>
 
             <div className="md:col-span-2">
@@ -352,14 +393,19 @@ export function SourceDownloadTab({
               <select
                 id="source-quality"
                 value={quality}
+                disabled={hasUrlInput && !detectedSource.supportsQualitySelection}
                 onChange={(e) => setQuality(e.target.value as VideoQuality)}
-                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
+                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none disabled:opacity-50"
               >
-                {QUALITIES.map((q) => (
-                  <option key={q} value={q}>
-                    {q}
-                  </option>
-                ))}
+                {hasUrlInput && !detectedSource.supportsQualitySelection ? (
+                  <option value={quality}>Source file</option>
+                ) : (
+                  QUALITIES.map((q) => (
+                    <option key={q} value={q}>
+                      {q}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -409,20 +455,70 @@ export function SourceDownloadTab({
               <div className="md:col-span-12">
                 <ProcessProgressBar
                   testId="download-progress-bar"
-                  label="Downloading YouTube source video"
-                  stages={[
-                    { at: 0, label: 'Resolving YouTube stream formats via yt-dlp & deno...' },
-                    { at: 32, label: 'Downloading selected video/audio track into source/...' },
-                    { at: 72, label: 'Muxing container & generating preview thumbnail with ffmpeg...' },
-                  ]}
+                  label={
+                    hasUrlInput && detectedSource.valid
+                      ? `Downloading ${detectedSource.platform} source video`
+                      : 'Downloading source video'
+                  }
+                  stages={
+                    detectedSource.origin === 'gdrive'
+                      ? [
+                          { at: 0, label: 'Requesting Google Drive file & checking confirmation token...' },
+                          { at: 35, label: 'Streaming original video into source/...' },
+                          { at: 78, label: 'Finalizing container & generating preview thumbnail with ffmpeg...' },
+                        ]
+                      : detectedSource.origin === 'direct'
+                        ? [
+                            { at: 0, label: 'Connecting to direct media URL...' },
+                            { at: 35, label: 'Streaming media file into source/...' },
+                            { at: 78, label: 'Finalizing clip & generating preview thumbnail...' },
+                          ]
+                        : [
+                            {
+                              at: 0,
+                              label: `Resolving ${detectedSource.platform} stream formats via yt-dlp...`,
+                            },
+                            { at: 32, label: 'Downloading selected video/audio track into source/...' },
+                            { at: 72, label: 'Muxing container & generating preview thumbnail with ffmpeg...' },
+                          ]
+                  }
                 />
               </div>
             ) : null}
 
-            <div className="md:col-span-12 flex items-center justify-between gap-3">
-              <span className="font-mono text-[11px] text-zinc-500">
-                player_client=default,mweb,web_safari
-              </span>
+            <div className="md:col-span-12 flex flex-wrap items-end justify-between gap-4 pt-1">
+              <div className="flex flex-wrap items-center gap-4 min-w-0">
+                <div className="flex items-center gap-2 shrink-0">
+                  <label
+                    htmlFor="source-cookies-browser"
+                    className="text-xs font-medium text-zinc-400 whitespace-nowrap"
+                  >
+                    Browser Cookies
+                  </label>
+                  <select
+                    id="source-cookies-browser"
+                    value={cookiesBrowser}
+                    onChange={(e) => setCookiesBrowser(e.target.value as BrowserCookieSource)}
+                    className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+                  >
+                    {BROWSER_COOKIE_OPTIONS.map((opt) => (
+                      <option key={opt.label} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <span
+                  data-testid="source-mode-indicator"
+                  className="font-mono text-[11px] text-zinc-500 truncate"
+                >
+                  {hasUrlInput
+                    ? detectedSource.modeLabel
+                    : 'Auto-detects YouTube, Google Drive, direct media, or yt-dlp sites'}
+                </span>
+              </div>
+
               <button
                 type="submit"
                 disabled={isDownloading}
@@ -668,7 +764,7 @@ export function SourceDownloadTab({
               No source videos in this project yet
             </p>
             <p className="mt-1 text-xs text-zinc-500">
-              Download from a YouTube URL or import a local video file above to populate this project folder.
+              Download from YouTube, Google Drive, a direct video URL, or import a local file above to populate this project folder.
             </p>
           </div>
         ) : (
@@ -707,7 +803,7 @@ export function SourceDownloadTab({
                       <span aria-hidden="true">·</span>
                       <span>{video.sizeMb} MB</span>
                       <span aria-hidden="true">·</span>
-                      <span>{video.origin === 'local' ? 'Local file' : 'YouTube'}</span>
+                      <span>{formatSourceOriginLabel(video)}</span>
                     </div>
                     <div className="mt-1 font-mono text-[11px] text-zinc-500 truncate">
                       {video.localDiskPath || `${project.folderPath}/${video.relativePath}`}
@@ -751,7 +847,11 @@ export function SourceDownloadTab({
         isOpen={Boolean(previewSource)}
         onClose={() => setPreviewSource(null)}
         title={previewSource?.filename || ''}
-        subtitle={previewSource?.origin === 'local' ? 'Local Source' : 'YouTube Source'}
+        subtitle={
+          previewSource
+            ? `${formatSourceOriginLabel(previewSource)} Source`
+            : 'Video Source'
+        }
         imageUrl={previewSource?.thumbnailUrl || project.thumbnailUrl}
         initialAspect="16:9"
         metadata={

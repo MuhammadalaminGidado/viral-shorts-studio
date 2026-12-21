@@ -100,12 +100,12 @@ export function NewProjectModal({
               htmlFor="new-project-url"
               className="block text-xs font-medium text-zinc-300 mb-1.5"
             >
-              YouTube URL (optional)
+              Source Video URL (optional)
             </label>
             <input
               id="new-project-url"
               type="url"
-              placeholder="https://www.youtube.com/watch?v=..."
+              placeholder="YouTube, Google Drive, Vimeo, X, or direct .mp4 URL"
               value={youtubeUrl}
               onChange={(e) => setYoutubeUrl(e.target.value)}
               className="w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-amber-500 focus:outline-none"

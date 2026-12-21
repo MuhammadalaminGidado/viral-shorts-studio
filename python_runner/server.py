@@ -437,8 +437,9 @@ def build_sources_list(
         h = info.get("height") or 1080
         dur = float(info.get("duration") or 0.0)
         fmeta = per_file_meta.get(f.name) or {}
-        yt_url = meta.get("youtubeUrl") or meta.get("url") or source_meta.get("url") or ""
-        origin = fmeta.get("origin") or ("youtube" if yt_url and not f.is_symlink() else "local")
+        src_url = fmeta.get("sourceUrl") or meta.get("youtubeUrl") or meta.get("url") or source_meta.get("url") or ""
+        origin = fmeta.get("origin") or ("youtube" if src_url and not f.is_symlink() else "local")
+        source_platform = fmeta.get("sourcePlatform") or ""
         disk_path = fmeta.get("localDiskPath") or str(f.resolve())
         st = f.stat()
         sources.append(
@@ -452,7 +453,9 @@ def build_sources_list(
                 "durationFormatted": format_duration(dur),
                 "sizeMb": round(st.st_size / (1024 * 1024), 2),
                 "thumbnailUrl": f"/files/{pdir.name}/source/{thumb.name}" if thumb.is_file() else "",
-                "youtubeUrl": yt_url,
+                "youtubeUrl": src_url,
+                "sourceUrl": src_url,
+                "sourcePlatform": source_platform,
                 "origin": origin,
                 "localDiskPath": disk_path,
                 "downloadedAt": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
@@ -712,6 +715,7 @@ class DownloadRequest(BaseModel):
     quality: Literal["720p", "1080p", "2k", "4k"] = "2k"
     range: str | None = None
     output: str | None = None
+    cookiesBrowser: Literal["", "chrome", "safari", "firefox", "edge", "brave"] | None = None
 
 
 class LinkLocalSourceRequest(BaseModel):
@@ -843,11 +847,15 @@ def delete_project(project_id: str) -> dict[str, str]:
 
 @app.post("/api/projects/{project_id}/download")
 def download_video(project_id: str, req: DownloadRequest) -> dict[str, Any]:
+    clean_url = req.url.strip()
+    if not clean_url.lower().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Only valid http:// and https:// video URLs are supported.")
+
     pdir = ensure_project(project_id)
     cmd = [
         "python3",
         str(SCRIPTS_DIR / "download_video.py"),
-        req.url,
+        clean_url,
         "--project",
         project_id,
         "--quality",
@@ -857,8 +865,11 @@ def download_video(project_id: str, req: DownloadRequest) -> dict[str, Any]:
         cmd.extend(["--range", req.range])
     if req.output:
         cmd.extend(["--output", req.output])
+    if req.cookiesBrowser:
+        cmd.extend(["--cookies", req.cookiesBrowser])
 
-    log_event(f"Starting download for project '{project_id}' ({req.quality}): {req.url}")
+    cookie_note = f", cookies={req.cookiesBrowser}" if req.cookiesBrowser else ""
+    log_event(f"Starting download for project '{project_id}' ({req.quality}{cookie_note}): {clean_url}")
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or "download_video.py failed").strip()
@@ -867,7 +878,7 @@ def download_video(project_id: str, req: DownloadRequest) -> dict[str, Any]:
     log_event(f"Download finished for project '{project_id}'")
 
     meta = read_meta(pdir)
-    meta["youtubeUrl"] = req.url
+    meta["youtubeUrl"] = clean_url
     write_meta(pdir, meta)
 
     sources, dirty = build_sources_list(pdir, meta)
