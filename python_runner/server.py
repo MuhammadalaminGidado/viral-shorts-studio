@@ -68,6 +68,22 @@ def slugify(text: str) -> str:
     return slug[:60] or "project"
 
 
+def next_versioned_filename(desired_name: str, existing_names: set[str]) -> str:
+    """Append sequential (1), (2), ... before extension so old renders are never overwritten."""
+    p = Path(desired_name)
+    ext = p.suffix or ".mp4"
+    base_stem = re.sub(r" \(\d+\)$", "", p.stem)
+    pattern = re.compile(rf"^{re.escape(base_stem)} \((\d+)\){re.escape(ext)}$", re.IGNORECASE)
+    max_version = 0
+    for name in existing_names:
+        m = pattern.match(name)
+        if m:
+            num = int(m.group(1))
+            if num > max_version:
+                max_version = num
+    return f"{base_stem} ({max_version + 1}){ext}"
+
+
 def format_duration(seconds: float) -> str:
     total = max(0, int(round(seconds)))
     h, rem = divmod(total, 3600)
@@ -348,7 +364,7 @@ def default_render_config(source: dict[str, Any] | None) -> dict[str, Any]:
         "letterSpacing": 0,
         "captionAlignment": 8,
         "captionMarginX": 48,
-        "hookPosition": "center",
+        "hookPosition": "top",
         "srtContent": "",
         "logoPos": "bottom-center",
         "logoWidth": 260,
@@ -505,6 +521,7 @@ def build_outputs_list(
                 or datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
             }
         )
+    items.sort(key=lambda item: (item["createdAt"], item["filename"]), reverse=True)
     return items, cache_dirty
 
 
@@ -710,7 +727,7 @@ class RenderConfigReq(BaseModel):
     letterSpacing: int = 0
     captionAlignment: int = 8
     captionMarginX: int = 48
-    hookPosition: Literal["auto", "top", "center", "bottom"] = "center"
+    hookPosition: Literal["auto", "top", "center", "bottom"] = "top"
     srtContent: str = ""
     logoAssetId: str | None = None
     logoPath: str | None = None
@@ -1241,8 +1258,24 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
     if not video_path.is_file():
         raise HTTPException(status_code=404, detail=f"Source video not found: {video_name}")
 
+    out_dir = pdir / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    base_stem = slugify(req.youtubeTitle or video_path.stem)
+    base_out_name = f"{base_stem}_{req.quality}.mp4"
+    with JOBS_LOCK:
+        reserved_names = {f.name for f in out_dir.iterdir() if f.is_file()}
+        for existing_job in JOBS.values():
+            if (
+                existing_job.get("projectId") == project_id
+                and existing_job.get("status") in {"queued", "running"}
+                and existing_job.get("outputClipId")
+            ):
+                reserved_names.add(str(existing_job["outputClipId"]))
+        out_name = next_versioned_filename(base_out_name, reserved_names)
+
     safe_tag = re.sub(r"[^0-9A-Za-z_-]+", "_", req.range.strip()).strip("_") or "clip"
-    srt_path = pdir / "captions" / f"render_{safe_tag}.srt"
+    srt_stem = re.sub(r"[^0-9A-Za-z_()-]+", "_", Path(out_name).stem).strip("_") or f"render_{safe_tag}"
+    srt_path = pdir / "captions" / f"{srt_stem}.srt"
     srt_text = req.srtContent.strip() or "1\n00:00:00,000 --> 00:00:03,000\nWatch this\n"
     srt_path.write_text(srt_text + "\n", encoding="utf-8")
 
@@ -1258,7 +1291,6 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
         if hook_at and parse_to_seconds(hook_at) >= sec_start:
             hook_at = f"{max(0.0, parse_to_seconds(hook_at) - sec_start):.2f}"
 
-    out_name = f"{slugify(req.youtubeTitle or video_path.stem)}_{safe_tag}_{req.quality}.mp4"
     cmd = [
         "python3",
         str(SCRIPTS_DIR / "build_short.py"),
@@ -1354,7 +1386,8 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
         "projectId": project_id,
         "status": "queued",
         "progress": 5,
-        "stage": "Queued...",
+        "stage": f"Queued {out_name}...",
+        "outputClipId": out_name,
         "logs": [],
         "createdAt": created,
         "updatedAt": created,

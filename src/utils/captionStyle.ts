@@ -155,28 +155,46 @@ export interface TextPositionPreset {
   marginX: number;
 }
 
+export const BG_BAND_HEIGHT_PX = 656; // (1920 - 608) / 2 at 1080x1920 centered 16:9 frame
+export const CONTENT_FRAME_HEIGHT_PCT = (608 / 1920) * 100; // 31.67%
+export const BG_BAND_HEIGHT_PCT = (BG_BAND_HEIGHT_PX / 1920) * 100; // 34.17%
+
+export function getMaxBgCaptionMargin(fontSize: number): number {
+  const safeFont = Number.isFinite(fontSize) ? Math.max(24, Math.min(120, fontSize)) : 64;
+  return Math.max(80, Math.min(460, BG_BAND_HEIGHT_PX - Math.round(safeFont * 2.6)));
+}
+
+export function clampAlignmentToBg(alignment: unknown): CaptionAlignment {
+  if (typeof alignment !== 'number' || !Number.isInteger(alignment)) return 8;
+  // Never allow middle row (4, 5, 6) over the centered 16:9 video content
+  if (alignment === 4) return 7;
+  if (alignment === 5) return 8;
+  if (alignment === 6) return 9;
+  if (alignment >= 1 && alignment <= 9) return alignment as CaptionAlignment;
+  return 8;
+}
+
 export const TEXT_POSITION_PRESETS: TextPositionPreset[] = [
-  { id: 'above-frame', label: 'Above 16:9', alignment: 8, marginV: 120, marginX: 48 },
-  { id: 'top-safe', label: 'Top Safe', alignment: 8, marginV: 220, marginX: 48 },
-  { id: 'center-overlay', label: 'Center Video', alignment: 5, marginV: 60, marginX: 48 },
-  { id: 'lower-third', label: 'Lower Third', alignment: 2, marginV: 420, marginX: 48 },
-  { id: 'bottom-safe', label: 'Below 16:9', alignment: 2, marginV: 260, marginX: 48 },
+  { id: 'top-edge', label: 'Top Edge', alignment: 8, marginV: 80, marginX: 48 },
+  { id: 'top-safe', label: 'Top Balanced', alignment: 8, marginV: 220, marginX: 48 },
+  { id: 'above-frame', label: 'Above 16:9', alignment: 8, marginV: 380, marginX: 48 },
+  { id: 'below-frame', label: 'Below 16:9', alignment: 2, marginV: 380, marginX: 48 },
+  { id: 'bottom-safe', label: 'Bottom Safe', alignment: 2, marginV: 220, marginX: 48 },
 ];
 
+// Top and bottom background bands only (no middle row overlapping 16:9 content)
 export const CAPTION_ALIGNMENT_GRID: Array<{
   alignment: CaptionAlignment;
   shortLabel: string;
   ariaLabel: string;
+  band: 'top' | 'bottom';
 }> = [
-  { alignment: 7, shortLabel: 'TL', ariaLabel: 'Top Left' },
-  { alignment: 8, shortLabel: 'TC', ariaLabel: 'Top Center' },
-  { alignment: 9, shortLabel: 'TR', ariaLabel: 'Top Right' },
-  { alignment: 4, shortLabel: 'ML', ariaLabel: 'Middle Left' },
-  { alignment: 5, shortLabel: 'MC', ariaLabel: 'Middle Center' },
-  { alignment: 6, shortLabel: 'MR', ariaLabel: 'Middle Right' },
-  { alignment: 1, shortLabel: 'BL', ariaLabel: 'Bottom Left' },
-  { alignment: 2, shortLabel: 'BC', ariaLabel: 'Bottom Center' },
-  { alignment: 3, shortLabel: 'BR', ariaLabel: 'Bottom Right' },
+  { alignment: 7, shortLabel: 'TL', ariaLabel: 'Top Left', band: 'top' },
+  { alignment: 8, shortLabel: 'TC', ariaLabel: 'Top Center', band: 'top' },
+  { alignment: 9, shortLabel: 'TR', ariaLabel: 'Top Right', band: 'top' },
+  { alignment: 1, shortLabel: 'BL', ariaLabel: 'Bottom Left', band: 'bottom' },
+  { alignment: 2, shortLabel: 'BC', ariaLabel: 'Bottom Center', band: 'bottom' },
+  { alignment: 3, shortLabel: 'BR', ariaLabel: 'Bottom Right', band: 'bottom' },
 ];
 
 export interface ResolvedCaptionStyle {
@@ -209,10 +227,16 @@ export function resolveFontCssFamily(fontName: string): string {
 
 export function resolveCaptionStyle(config: Partial<RenderConfig>): ResolvedCaptionStyle {
   const font = config.font || 'Helvetica Neue';
+  const fontSize = clampNum(config.fontSize ?? 64, 24, 120);
+  const maxBgMargin = getMaxBgCaptionMargin(fontSize);
+  const rawHook = config.hookPosition;
+  const hookPosition: HookPosition =
+    rawHook === 'bottom' || rawHook === 'auto' ? rawHook : 'top';
+
   return {
     font,
     cssFontFamily: resolveFontCssFamily(font),
-    fontSize: clampNum(config.fontSize ?? 64, 24, 120),
+    fontSize,
     fontWeight: config.fontWeight ?? 'bold',
     fontItalic: Boolean(config.fontItalic),
     textCase: config.textCase ?? 'normal',
@@ -223,12 +247,10 @@ export function resolveCaptionStyle(config: Partial<RenderConfig>): ResolvedCapt
     captionBgColor: normalizeHex(config.captionBgColor, '#000000'),
     captionBgOpacity: clampFloat(config.captionBgOpacity ?? 0.65, 0, 1),
     letterSpacing: clampNum(config.letterSpacing ?? 0, -2, 10),
-    captionAlignment: isValidAlignment(config.captionAlignment)
-      ? config.captionAlignment
-      : 8,
-    captionMarginTop: clampNum(config.captionMarginTop ?? 120, 20, 620),
+    captionAlignment: clampAlignmentToBg(config.captionAlignment),
+    captionMarginTop: clampNum(config.captionMarginTop ?? 120, 24, maxBgMargin),
     captionMarginX: clampNum(config.captionMarginX ?? 48, 16, 260),
-    hookPosition: config.hookPosition ?? 'center',
+    hookPosition,
   };
 }
 
@@ -240,10 +262,6 @@ function clampNum(val: number, min: number, max: number): number {
 function clampFloat(val: number, min: number, max: number): number {
   if (!Number.isFinite(val)) return min;
   return Math.min(max, Math.max(min, Math.round(val * 100) / 100));
-}
-
-function isValidAlignment(v: unknown): v is CaptionAlignment {
-  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 9;
 }
 
 export function normalizeHex(raw: string | undefined, fallback: string): string {

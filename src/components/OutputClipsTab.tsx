@@ -138,6 +138,13 @@ export function OutputClipsTab({ project, onGoToStudio }: OutputClipsTabProps) {
                   <h3 className="text-sm font-semibold text-zinc-100 line-clamp-2">
                     {clip.youtubeTitle}
                   </h3>
+                  <div
+                    data-testid="output-clip-filename"
+                    className="mt-1 font-mono text-[11px] leading-snug text-amber-400/90 break-all"
+                    title={clip.filename}
+                  >
+                    {clip.filename}
+                  </div>
                   <p className="mt-1 text-xs text-zinc-400 line-clamp-2">
                     {clip.youtubeDescription}
                   </p>

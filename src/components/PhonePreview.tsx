@@ -85,7 +85,7 @@ export function PhonePreview({
 }: PhonePreviewProps) {
   const clipDuration = Math.max(15, parseRangeToDuration(config.range));
   const totalDuration = INTRO_STILL_DURATION_SECONDS + clipDuration;
-  const [viewMode, setViewMode] = useState<'thumbnail' | 'timeline'>('timeline');
+  const [viewMode, setViewMode] = useState<'thumbnail' | 'timeline'>('thumbnail');
   const [showShortsOverlay, setShowShortsOverlay] = useState<boolean>(true);
   const [previewTime, setPreviewTime] = useState<number>(4.5);
 
@@ -121,11 +121,17 @@ export function PhonePreview({
   const logoWidthPx = Math.max(24, Math.round(config.logoWidth * previewScale));
 
   const horizAlign = getHorizontalAlignFromAss(style.captionAlignment);
-  const vertZone = getVerticalZoneFromAss(style.captionAlignment);
+  const vertZone =
+    getVerticalZoneFromAss(style.captionAlignment) === 'bottom' ? 'bottom' : 'top';
+  const maxBandMarginPx = 112; // Keeps text inside 164px (34.17%) BG band on 480px preview height
+  const safeEdgeMarginPx = Math.min(maxBandMarginPx, Math.max(8, edgeMarginPx));
 
   const captionContainerStyle: CSSProperties = {
     left: `${horizMarginPx}px`,
     right: `${horizMarginPx}px`,
+    height: '34.17%',
+    overflow: 'hidden',
+    display: 'flex',
     justifyContent:
       horizAlign === 'left'
         ? 'flex-start'
@@ -134,10 +140,8 @@ export function PhonePreview({
           : 'center',
     textAlign: horizAlign,
     ...(vertZone === 'top'
-      ? { top: `${edgeMarginPx}px` }
-      : vertZone === 'bottom'
-        ? { bottom: `${edgeMarginPx}px` }
-        : { top: '50%', transform: 'translateY(-50%)' }),
+      ? { top: 0, alignItems: 'flex-start', paddingTop: `${safeEdgeMarginPx}px` }
+      : { bottom: 0, alignItems: 'flex-end', paddingBottom: `${safeEdgeMarginPx}px` }),
   };
 
   const captionTextStyle: CSSProperties = {
@@ -163,8 +167,12 @@ export function PhonePreview({
         : 'transparent',
   };
 
-  const introVertZone =
-    style.hookPosition === 'auto' ? vertZone : style.hookPosition;
+  const introVertZone: 'top' | 'bottom' =
+    style.hookPosition === 'auto'
+      ? vertZone
+      : style.hookPosition === 'bottom'
+        ? 'bottom'
+        : 'top';
   const introAlignItems =
     style.hookPosition === 'auto'
       ? horizAlign === 'left'
@@ -176,13 +184,21 @@ export function PhonePreview({
   const introContainerStyle: CSSProperties = {
     left: `${horizMarginPx}px`,
     right: `${horizMarginPx}px`,
+    height: '34.17%',
+    overflow: 'hidden',
     alignItems: introAlignItems,
+    justifyContent: introVertZone === 'top' ? 'flex-start' : 'flex-end',
     textAlign: style.hookPosition === 'auto' ? horizAlign : 'center',
     ...(introVertZone === 'top'
-      ? { top: `${Math.max(20, edgeMarginPx)}px` }
-      : introVertZone === 'bottom'
-        ? { bottom: `${Math.max(24, edgeMarginPx)}px` }
-        : { top: '50%', transform: 'translateY(-50%)' }),
+      ? { top: 0, paddingTop: `${Math.max(16, Math.min(84, safeEdgeMarginPx))}px` }
+      : {
+          bottom: 0,
+          paddingBottom: `${
+            viewMode === 'thumbnail' && showShortsOverlay
+              ? Math.max(84, Math.min(108, safeEdgeMarginPx))
+              : Math.max(24, Math.min(88, safeEdgeMarginPx))
+          }px`,
+        }),
   };
 
   const effectiveSourceThumb = thumbnailOverrideUrl || sourceThumbnailUrl;

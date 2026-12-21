@@ -25,6 +25,7 @@ export interface ThumbnailPreviewModalProps {
   pathLabel?: string;
   durationLabel?: string;
   hookText?: string;
+  hookPosition?: 'top' | 'bottom';
   channelLogoUrl?: string;
   channelName?: string;
   actions?: ReactNode;
@@ -42,6 +43,7 @@ export function ThumbnailPreviewModal({
   pathLabel,
   durationLabel,
   hookText,
+  hookPosition = 'top',
   channelLogoUrl,
   channelName = '@channel',
   actions,
@@ -199,10 +201,14 @@ export function ThumbnailPreviewModal({
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/80" />
             ) : null}
 
-            {/* Optional Hook Caption for 9:16 Short still */}
+            {/* Optional Hook Caption positioned in Top or Bottom BG band (never over center content) */}
             {isVertical && hookText ? (
-              <div className="pointer-events-none absolute inset-x-4 top-1/2 -translate-y-1/2 flex justify-center">
-                <div className="rounded bg-black/60 px-3 py-1.5 text-center text-sm font-extrabold uppercase tracking-wide text-white shadow-lg">
+              <div
+                className={`pointer-events-none absolute inset-x-4 flex justify-center ${
+                  hookPosition === 'bottom' ? 'bottom-24' : 'top-11'
+                }`}
+              >
+                <div className="rounded bg-black/70 px-3 py-1.5 text-center text-sm font-extrabold uppercase tracking-wide text-white shadow-lg">
                   {hookText}
                 </div>
               </div>

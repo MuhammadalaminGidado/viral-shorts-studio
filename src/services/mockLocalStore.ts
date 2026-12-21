@@ -15,7 +15,9 @@ import type {
   SourceVideo,
 } from '../types/studio';
 import {
+  buildRenderBaseFilename,
   formatSecondsToTimecode,
+  nextVersionedFilename,
   parseRangeToDuration,
   sanitizeVideoFilename,
   slugifyProjectName,
@@ -179,7 +181,7 @@ export const mockLocalStore = {
         letterSpacing: 0,
         captionAlignment: 8,
         captionMarginX: 48,
-        hookPosition: 'center',
+        hookPosition: 'top',
         srtContent: '',
         logoAssetId: readSharedAssets()[0]?.id,
         logoPath: readSharedAssets()[0]?.relativePath,
@@ -394,17 +396,40 @@ export const mockLocalStore = {
     const jobId = `job-${Date.now()}`;
     const now = new Date().toISOString();
     const duration = Math.max(15, parseRangeToDuration(config.range)) + 3;
-    const baseSlug = slugifyProjectName(config.youtubeTitle || 'short');
-    const filename = `${baseSlug}_${config.quality}.mp4`;
+
+    const project = this.getProject(projectId);
+    const existingNames = new Set<string>([
+      ...(project?.outputs.map((o) => o.filename) ?? []),
+      ...Object.values(memoryJobs)
+        .filter(
+          (j) =>
+            j.projectId === projectId &&
+            (j.status === 'queued' || j.status === 'running') &&
+            typeof j.outputClipId === 'string'
+        )
+        .map((j) => j.outputClipId as string),
+    ]);
+    const baseFilename = buildRenderBaseFilename(config);
+    const filename = nextVersionedFilename(baseFilename, existingNames);
+
+    const matchedSource = project?.sources.find((s) => s.id === config.sourceVideoId);
+    const matchedHookAsset = project?.assets.find((a) => a.id === config.hookImageAssetId);
+    const outputThumbUrl =
+      (config.introMode === 'image' && matchedHookAsset?.previewUrl) ||
+      matchedSource?.thumbnailUrl ||
+      project?.thumbnailUrl ||
+      GENERATED_IMAGES.shortFounders;
 
     const job: RenderJob = {
       id: jobId,
       projectId,
       status: 'running',
       progress: 12,
-      stage: 'Preparing 3.0s still-image intro frame & riser audio',
+      stage: `Preparing ${filename} · 3.0s still intro`,
+      outputClipId: filename,
       logs: [
         `[${new Date().toLocaleTimeString()}] Job ${jobId} queued for project "${projectId}"`,
+        `[${new Date().toLocaleTimeString()}] Output target: output/${filename} (preserving all previous renders)`,
         `[${new Date().toLocaleTimeString()}] Extracting source segment ${config.range} from ${config.sourcePath}`,
         `[${new Date().toLocaleTimeString()}] Building 3.0s still intro (hookAt=${config.introMode === 'image' ? config.hookImagePath : config.hookAt}, no AI VO)`,
       ],
@@ -426,7 +451,7 @@ export const mockLocalStore = {
       current.progress = 48;
       current.stage = `Compositing 16:9 frame over ${config.bgMode} 9:16 canvas (${config.quality})`;
       current.logs.push(
-        `[${new Date().toLocaleTimeString()}] Shifting SRT cues +3.0s and burning top captions (${config.font} ${config.fontSize}px, marginTop=${config.captionMarginTop})`
+        `[${new Date().toLocaleTimeString()}] Shifting SRT cues +3.0s and burning captions (${config.font} ${config.fontSize}px, marginTop=${config.captionMarginTop})`
       );
       current.updatedAt = new Date().toISOString();
     }, 650);
@@ -447,11 +472,11 @@ export const mockLocalStore = {
       if (!current) return;
 
       const outputClip: OutputClip = {
-        id: `out-${Date.now()}`,
+        id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         filename,
         videoPath: `output/${filename}`,
         thumbnailPath: `output/${filename.replace('.mp4', '_thumbnail.jpg')}`,
-        thumbnailUrl: GENERATED_IMAGES.shortFounders,
+        thumbnailUrl: outputThumbUrl,
         resolution: config.quality === '2k' ? '1440x2560' : '1080x1920',
         quality: config.quality,
         durationSeconds: duration,

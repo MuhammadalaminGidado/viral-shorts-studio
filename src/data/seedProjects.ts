@@ -233,7 +233,7 @@ export const SEED_PROJECTS: ProjectData[] = [
       letterSpacing: 0,
       captionAlignment: 8,
       captionMarginX: 48,
-      hookPosition: 'center',
+      hookPosition: 'top',
       srtContent: DEFAULT_SRT_EP42,
       logoAssetId: 'shared-logo-channel-mark',
       logoPath: '_shared_assets/channel_mark_amber.png',
@@ -346,7 +346,7 @@ export const SEED_PROJECTS: ProjectData[] = [
       letterSpacing: 0,
       captionAlignment: 8,
       captionMarginX: 48,
-      hookPosition: 'center',
+      hookPosition: 'top',
       srtContent: `1
 00:00:00,000 --> 00:00:03,100
 Every interface you admire

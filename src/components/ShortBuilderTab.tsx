@@ -31,10 +31,13 @@ import {
   STUDIO_FONT_CATALOG,
   TEXT_COLOR_SWATCHES,
   TEXT_POSITION_PRESETS,
+  getMaxBgCaptionMargin,
   resolveCaptionStyle,
 } from '../utils/captionStyle';
 import {
   buildCliPreviewCommand,
+  buildRenderBaseFilename,
+  nextVersionedFilename,
   validateBuildShortPayload,
 } from '../utils/timecode';
 import { PhonePreview } from './PhonePreview';
@@ -807,10 +810,10 @@ export function ShortBuilderTab({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-zinc-100">
-                Text Positioning (9-Point Anchor & Safe Zones)
+                Text Positioning (Top & Bottom Background Only)
               </h3>
               <p className="text-xs text-zinc-400">
-                Place captions anywhere in the 9:16 frame and set 0–3s intro hook vertical anchor.
+                Captions stay strictly inside the top or bottom background band — never over the 16:9 video content.
               </p>
             </div>
 
@@ -822,9 +825,8 @@ export function ShortBuilderTab({
                 {(
                   [
                     { id: 'auto', label: 'Auto' },
-                    { id: 'top', label: 'Top' },
-                    { id: 'center', label: 'Center' },
-                    { id: 'bottom', label: 'Bottom' },
+                    { id: 'top', label: 'Top BG' },
+                    { id: 'bottom', label: 'Bottom BG' },
                   ] as Array<{ id: HookPosition; label: string }>
                 ).map((hp) => (
                   <button
@@ -845,34 +847,70 @@ export function ShortBuilderTab({
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 items-start">
-            {/* 3x3 ASS Alignment Grid */}
+            {/* Top / Bottom Background Anchor Grid (never overlaps 16:9 content) */}
             <div className="sm:col-span-5">
               <span className="block text-xs font-medium text-zinc-300 mb-1.5">
                 Caption Anchor Grid (Alignment={resolvedStyle.captionAlignment})
               </span>
               <div
                 data-testid="caption-alignment-grid"
-                className="grid grid-cols-3 gap-1.5 rounded-md border border-zinc-800 bg-zinc-950 p-2"
+                className="space-y-2 rounded-md border border-zinc-800 bg-zinc-950 p-2"
               >
-                {CAPTION_ALIGNMENT_GRID.map((cell) => {
-                  const active = resolvedStyle.captionAlignment === cell.alignment;
-                  return (
-                    <button
-                      key={cell.alignment}
-                      type="button"
-                      aria-label={cell.ariaLabel}
-                      aria-pressed={active}
-                      onClick={() => update({ captionAlignment: cell.alignment })}
-                      className={`rounded py-2 text-xs font-mono transition-colors ${
-                        active
-                          ? 'bg-amber-500 text-zinc-950 font-semibold'
-                          : 'bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-                      }`}
-                    >
-                      {cell.shortLabel}
-                    </button>
-                  );
-                })}
+                <div>
+                  <span className="block text-[10px] font-mono text-zinc-500 mb-1">
+                    Top BG (above video)
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {CAPTION_ALIGNMENT_GRID.filter((c) => c.band === 'top').map((cell) => {
+                      const active = resolvedStyle.captionAlignment === cell.alignment;
+                      return (
+                        <button
+                          key={cell.alignment}
+                          type="button"
+                          aria-label={cell.ariaLabel}
+                          aria-pressed={active}
+                          onClick={() => update({ captionAlignment: cell.alignment })}
+                          className={`rounded py-2 text-xs font-mono transition-colors ${
+                            active
+                              ? 'bg-amber-500 text-zinc-950 font-semibold'
+                              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                          }`}
+                        >
+                          {cell.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="flex items-center justify-center rounded border border-dashed border-zinc-800 bg-zinc-900/40 py-1.5 text-[10px] font-mono text-zinc-500">
+                  16:9 Video Content (No Captions)
+                </div>
+                <div>
+                  <span className="block text-[10px] font-mono text-zinc-500 mb-1">
+                    Bottom BG (below video)
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {CAPTION_ALIGNMENT_GRID.filter((c) => c.band === 'bottom').map((cell) => {
+                      const active = resolvedStyle.captionAlignment === cell.alignment;
+                      return (
+                        <button
+                          key={cell.alignment}
+                          type="button"
+                          aria-label={cell.ariaLabel}
+                          aria-pressed={active}
+                          onClick={() => update({ captionAlignment: cell.alignment })}
+                          className={`rounded py-2 text-xs font-mono transition-colors ${
+                            active
+                              ? 'bg-amber-500 text-zinc-950 font-semibold'
+                              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                          }`}
+                        >
+                          {cell.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -880,7 +918,7 @@ export function ShortBuilderTab({
             <div className="sm:col-span-7 space-y-3">
               <div>
                 <span className="block text-xs font-medium text-zinc-300 mb-1.5">
-                  Shorts Safe-Zone Presets
+                  Background Band Presets
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {TEXT_POSITION_PRESETS.map((preset) => {
@@ -915,33 +953,30 @@ export function ShortBuilderTab({
                 <div className="flex justify-between text-xs text-zinc-300 mb-1">
                   <label htmlFor="studio-caption-margin">
                     {resolvedStyle.captionAlignment >= 7
-                      ? 'Top Edge Margin'
-                      : resolvedStyle.captionAlignment <= 3
-                        ? 'Bottom Edge Margin'
-                        : 'Vertical Margin (Top/Bottom Anchors)'}
+                      ? 'Top BG Edge Margin'
+                      : 'Bottom BG Edge Margin'}
                   </label>
                   <span className="font-mono text-zinc-400 tabular-nums">
-                    {resolvedStyle.captionMarginTop}px
+                    {resolvedStyle.captionMarginTop}px / {getMaxBgCaptionMargin(resolvedStyle.fontSize)}px max
                   </span>
                 </div>
                 <input
                   id="studio-caption-margin"
                   type="range"
-                  min={20}
-                  max={620}
+                  min={24}
+                  max={getMaxBgCaptionMargin(resolvedStyle.fontSize)}
                   step={10}
-                  disabled={
-                    resolvedStyle.captionAlignment >= 4 &&
-                    resolvedStyle.captionAlignment <= 6
-                  }
                   value={resolvedStyle.captionMarginTop}
                   onChange={(e) =>
                     update({
                       captionMarginTop: Number.parseInt(e.target.value, 10),
                     })
                   }
-                  className="w-full accent-amber-500 disabled:opacity-40"
+                  className="w-full accent-amber-500"
                 />
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  Clamped inside the top or bottom background band so captions never cover the video.
+                </p>
               </div>
 
               <div>
@@ -1276,11 +1311,11 @@ export function ShortBuilderTab({
         </div>
       </div>
 
-      {/* Right Panel: Live 9:16 Preview & Render Action */}
+      {/* Right Panel: Preview Before Render & Render Action */}
       <div className="xl:col-span-5 xl:sticky xl:top-20 space-y-4 rounded-lg border border-zinc-800 bg-zinc-900/40 p-5">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-zinc-100">
-            Live 9:16 Phone Preview
+            Preview Before Render
           </h3>
           <span className="font-mono text-[11px] text-zinc-400">
             {config.quality === '2k' ? '1440×2560' : '1080×1920'}
@@ -1365,6 +1400,19 @@ export function ShortBuilderTab({
             ))}
           </div>
         ) : null}
+
+        <div
+          data-testid="next-output-filename"
+          className="flex items-start justify-between gap-2 text-[11px] text-zinc-400"
+        >
+          <span className="shrink-0">Next file</span>
+          <span className="font-mono text-zinc-200 text-right break-all">
+            {nextVersionedFilename(
+              buildRenderBaseFilename(config),
+              project.outputs.map((o) => o.filename)
+            )}
+          </span>
+        </div>
 
         <button
           type="button"
@@ -1474,6 +1522,12 @@ export function ShortBuilderTab({
         pathLabel={`${project.slug}/output/`}
         durationLabel={config.range}
         hookText={config.hookText}
+        hookPosition={
+          resolvedStyle.hookPosition === 'bottom' ||
+          (resolvedStyle.hookPosition === 'auto' && resolvedStyle.captionAlignment <= 3)
+            ? 'bottom'
+            : 'top'
+        }
         channelLogoUrl={logoAsset?.previewUrl}
         channelName={`@${project.slug.replace(/-/g, '')}`}
       />

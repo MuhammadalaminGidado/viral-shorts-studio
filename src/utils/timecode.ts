@@ -31,6 +31,43 @@ export function slugifyProjectName(input: string): string {
   return cleaned || 'untitled-project';
 }
 
+export function buildRenderBaseFilename(
+  config: Pick<RenderConfig, 'youtubeTitle' | 'quality' | 'sourcePath'>,
+  fallbackStem = 'short'
+): string {
+  const sourceStem = config.sourcePath
+    ? config.sourcePath.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, '') || ''
+    : '';
+  const baseSlug = slugifyProjectName(config.youtubeTitle || sourceStem || fallbackStem);
+  return `${baseSlug}_${config.quality}.mp4`;
+}
+
+export function nextVersionedFilename(
+  desiredFilename: string,
+  existingFilenames: Iterable<string>
+): string {
+  const dotIdx = desiredFilename.lastIndexOf('.');
+  const rawStem = dotIdx > 0 ? desiredFilename.slice(0, dotIdx) : desiredFilename;
+  const ext = dotIdx > 0 ? desiredFilename.slice(dotIdx) : '.mp4';
+  const baseStem = rawStem.replace(/ \(\d+\)$/, '');
+
+  const escapedBase = baseStem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const versionPattern = new RegExp(`^${escapedBase} \\((\\d+)\\)${ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+
+  let maxVersion = 0;
+  for (const name of existingFilenames) {
+    const match = name.match(versionPattern);
+    if (match) {
+      const n = Number.parseInt(match[1], 10);
+      if (Number.isFinite(n) && n > maxVersion) {
+        maxVersion = n;
+      }
+    }
+  }
+
+  return `${baseStem} (${maxVersion + 1})${ext}`;
+}
+
 export function parseTimecodeToSeconds(value: string): number {
   const trimmed = value.trim();
   if (!trimmed) return 0;

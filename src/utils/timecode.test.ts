@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildCliPreviewCommand,
+  buildRenderBaseFilename,
   formatSecondsToTimecode,
   formatSrt,
   getActiveCueAtRenderTime,
   inferQualityFromDimensions,
   isValidTimeRange,
+  nextVersionedFilename,
   parseRangeToDuration,
   parseSrt,
   parseTimecodeToSeconds,
@@ -120,4 +122,46 @@ test('validateBuildShortPayload and buildCliPreviewCommand handle text styling a
   };
   const errors = validateBuildShortPayload(broken);
   assert.equal(errors.length, 4);
+});
+
+test('nextVersionedFilename appends (1) and increments strictly without overwriting old videos', () => {
+  const base = buildRenderBaseFilename({
+    youtubeTitle: 'Why Teams Quit Early',
+    quality: '1080p',
+    sourcePath: 'source/ep42.mp4',
+  });
+  assert.equal(base, 'why-teams-quit-early_1080p.mp4');
+
+  // First new render always gets (1)
+  assert.equal(nextVersionedFilename(base, []), 'why-teams-quit-early_1080p (1).mp4');
+
+  // Existing unversioned legacy file is left untouched; new render gets (1)
+  assert.equal(
+    nextVersionedFilename(base, ['why-teams-quit-early_1080p.mp4']),
+    'why-teams-quit-early_1080p (1).mp4'
+  );
+
+  // Subsequent renders increment (2), (3), jumping past any gaps
+  assert.equal(
+    nextVersionedFilename(base, [
+      'why-teams-quit-early_1080p (1).mp4',
+      'why-teams-quit-early_1080p (2).mp4',
+    ]),
+    'why-teams-quit-early_1080p (3).mp4'
+  );
+  assert.equal(
+    nextVersionedFilename(base, [
+      'why-teams-quit-early_1080p (1).mp4',
+      'why-teams-quit-early_1080p (4).mp4',
+    ]),
+    'why-teams-quit-early_1080p (5).mp4'
+  );
+
+  // Already-versioned input does not double-append (1) (1)
+  assert.equal(
+    nextVersionedFilename('why-teams-quit-early_1080p (1).mp4', [
+      'why-teams-quit-early_1080p (1).mp4',
+    ]),
+    'why-teams-quit-early_1080p (2).mp4'
+  );
 });

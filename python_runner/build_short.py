@@ -97,11 +97,31 @@ def apply_text_case(text: str, text_case: str) -> str:
     return text
 
 
+def clamp_alignment_to_bg(alignment: int) -> int:
+    """Keep captions strictly inside the top (7-9) or bottom (1-3) BG band, never over 16:9 content."""
+    if alignment == 4:
+        return 7
+    if alignment == 5:
+        return 8
+    if alignment == 6:
+        return 9
+    if 1 <= alignment <= 9:
+        return alignment
+    return 8
+
+
+def max_bg_caption_margin(font_size: int) -> int:
+    """Maximum vertical margin (at 1080x1920) so captions stay inside the 656px top/bottom BG band."""
+    safe_font = max(24, min(120, int(font_size)))
+    return max(80, min(460, 656 - round(safe_font * 2.6)))
+
+
 def prepare_srt(
     srt_path: Path,
     hook_text_override: str | None = None,
     text_case: str = "normal",
-    hook_position: str = "center",
+    hook_position: str = "top",
+    fallback_alignment: int = 8,
 ) -> tuple[str, str, bool]:
     raw_content = srt_path.read_text(encoding="utf-8-sig")
     cues = parse_srt_blocks(raw_content)
@@ -131,12 +151,14 @@ def prepare_srt(
         ]
         was_shifted = True
 
-    hook_tag_map = {
-        "top": "{\\an8}",
-        "center": "{\\an5}",
-        "bottom": "{\\an2}",
-    }
-    hook_prefix = hook_tag_map.get(hook_position, "")
+    safe_align = clamp_alignment_to_bg(fallback_alignment)
+    if hook_position == "bottom":
+        hook_prefix = "{\\an2}"
+    elif hook_position == "auto":
+        hook_prefix = f"{{\\an{safe_align}}}"
+    else:
+        # Always keep hook in top BG band rather than center over 16:9 content
+        hook_prefix = "{\\an8}"
     final_cues = [(0.0, HOOK_DURATION, f"{hook_prefix}{hook_caption}")] + rest_cues
 
     rendered_blocks = [
@@ -165,6 +187,26 @@ def get_duration(video_path: Path) -> float:
     return float(result.stdout.strip())
 
 
+def next_available_output_path(candidate: Path) -> Path:
+    """Append sequential (1), (2), ... before extension so old renders are never overwritten."""
+    ext = candidate.suffix or ".mp4"
+    if re.search(r" \(\d+\)$", candidate.stem) and not candidate.exists():
+        return candidate
+    base_stem = re.sub(r" \(\d+\)$", "", candidate.stem)
+    pattern = re.compile(rf"^{re.escape(base_stem)} \((\d+)\){re.escape(ext)}$", re.IGNORECASE)
+    max_version = 0
+    if candidate.parent.is_dir():
+        for entry in candidate.parent.iterdir():
+            if not entry.is_file():
+                continue
+            m = pattern.match(entry.name)
+            if m:
+                num = int(m.group(1))
+                if num > max_version:
+                    max_version = num
+    return candidate.parent / f"{base_stem} ({max_version + 1}){ext}"
+
+
 def resolve_output_path(
     output: Path | None,
     video_path: Path,
@@ -175,12 +217,13 @@ def resolve_output_path(
     base_dir.mkdir(parents=True, exist_ok=True)
     if output is None:
         safe_tag = re.sub(r"[^0-9A-Za-z_-]+", "_", timestamp_range.strip()).strip("_")
-        return base_dir / f"{video_path.stem}_{safe_tag}_short.mp4"
-    if output.parent == Path("."):
-        return base_dir / output.name
-    resolved = output.expanduser().resolve()
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    return resolved
+        candidate = base_dir / f"{video_path.stem}_{safe_tag}_short.mp4"
+    elif output.parent == Path("."):
+        candidate = base_dir / output.name
+    else:
+        candidate = output.expanduser().resolve()
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+    return next_available_output_path(candidate)
 
 
 def build_short(
@@ -210,7 +253,7 @@ def build_short(
     letter_spacing: int = 0,
     caption_alignment: int = 8,
     caption_margin_x: int = 48,
-    hook_position: str = "center",
+    hook_position: str = "top",
     logo_path: Path | None = None,
     logo_pos: str = "bottom-center",
     logo_width: int = 260,
@@ -255,6 +298,7 @@ def build_short(
         hook_text_override=hook_text,
         text_case=text_case,
         hook_position=hook_position,
+        fallback_alignment=caption_alignment,
     )
     final_output = resolve_output_path(output_path, video_path, timestamp_range, project=project)
     thumb_path = final_output.with_name(f"{final_output.stem}_thumbnail.jpg")
@@ -396,11 +440,12 @@ def build_short(
                 )
                 current_v = f"[v_ov_{ov_i}]"
 
+        eff_align = clamp_alignment_to_bg(caption_alignment)
+        safe_margin_top = max(24, min(max_bg_caption_margin(font_size), int(caption_margin_top)))
         eff_font_sz = round(font_size * scale_factor)
-        eff_margin_v = round(caption_margin_top * scale_factor)
+        eff_margin_v = round(safe_margin_top * scale_factor)
         eff_margin_h = round(caption_margin_x * scale_factor)
         eff_spacing = round(letter_spacing * scale_factor)
-        eff_align = caption_alignment if 1 <= caption_alignment <= 9 else 8
         is_bold = 1 if font_weight in ("bold", "black") else 0
         is_italic = 1 if font_italic else 0
         ass_primary = hex_to_ass_color(text_color, 1.0)
