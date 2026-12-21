@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Image as ImageIcon,
+  Maximize2,
   Play,
   Plus,
   Terminal,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type {
   AssetItem,
@@ -36,6 +39,7 @@ import {
 } from '../utils/timecode';
 import { PhonePreview } from './PhonePreview';
 import { ProcessProgressBar } from './ProcessProgressBar';
+import { ThumbnailPreviewModal } from './ThumbnailPreviewModal';
 
 interface ShortBuilderTabProps {
   project: ProjectData;
@@ -79,11 +83,21 @@ export function ShortBuilderTab({
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [cliExpanded, setCliExpanded] = useState(false);
+  const [selectedPreviewThumb, setSelectedPreviewThumb] = useState<string>('auto');
+  const [customThumbnailUrl, setCustomThumbnailUrl] = useState<string | null>(null);
+  const [thumbnailModalOpen, setThumbnailModalOpen] = useState(false);
+  const customThumbInputRef = useRef<HTMLInputElement | null>(null);
 
   // Sync when parent pushes a new clip/config into Studio
   useEffect(() => {
     setConfig(initialConfig);
   }, [initialConfig]);
+
+  useEffect(() => {
+    setSelectedPreviewThumb('auto');
+    setCustomThumbnailUrl(null);
+    setThumbnailModalOpen(false);
+  }, [project.id]);
 
   const update = (patch: Partial<RenderConfig>) => {
     const next = { ...config, ...patch };
@@ -103,9 +117,43 @@ export function ShortBuilderTab({
   );
   const bgmAssets = allAssets.filter((a) => a.category === 'bgm');
 
+  const imageAssets = allAssets.filter((a) => a.category !== 'bgm');
+  const logoAsset = allAssets.find((a) => a.id === config.logoAssetId);
+  const hookAsset = allAssets.find((a) => a.id === config.hookImageAssetId);
+
   const selectedSource =
     project.sources.find((s) => s.id === config.sourceVideoId) ??
     project.sources[0];
+
+  const baseSourceThumbnailUrl =
+    selectedSource?.thumbnailUrl ?? project.thumbnailUrl;
+
+  const thumbnailOverrideUrl =
+    selectedPreviewThumb === 'custom' && customThumbnailUrl
+      ? customThumbnailUrl
+      : selectedPreviewThumb !== 'auto'
+        ? imageAssets.find((a) => a.id === selectedPreviewThumb)?.previewUrl
+        : undefined;
+
+  const modalThumbnailUrl =
+    thumbnailOverrideUrl ||
+    (config.introMode === 'image' && hookAsset?.previewUrl
+      ? hookAsset.previewUrl
+      : baseSourceThumbnailUrl);
+
+  const handleCustomThumbSelect = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCustomThumbnailUrl(reader.result);
+        setSelectedPreviewThumb('custom');
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
 
   const handleAddTimedOverlay = () => {
     const candidate = logoAndOverlayAssets[0] ?? allAssets[0];
@@ -1241,9 +1289,70 @@ export function ShortBuilderTab({
 
         <PhonePreview
           config={config}
-          sourceThumbnailUrl={selectedSource?.thumbnailUrl ?? project.thumbnailUrl}
+          sourceThumbnailUrl={baseSourceThumbnailUrl}
+          thumbnailOverrideUrl={thumbnailOverrideUrl}
+          previewTitle={config.youtubeTitle || project.title}
+          channelName={`@${project.slug.replace(/-/g, '')}`}
           allAssets={allAssets}
+          onExpandThumbnail={() => setThumbnailModalOpen(true)}
         />
+
+        {/* Preview Still Thumbnail Picker */}
+        <div className="rounded-md border border-zinc-800 bg-zinc-950/80 p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="studio-preview-thumbnail-select"
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-300"
+            >
+              <ImageIcon className="h-3.5 w-3.5 text-amber-400" />
+              <span>Preview Still Thumbnail</span>
+            </label>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <input
+                ref={customThumbInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleCustomThumbSelect}
+                className="sr-only"
+                aria-label="Upload custom still thumbnail"
+              />
+              <button
+                type="button"
+                onClick={() => customThumbInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100 whitespace-nowrap shrink-0"
+              >
+                <Upload className="h-3 w-3" />
+                <span>Upload Still</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setThumbnailModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100 whitespace-nowrap shrink-0"
+              >
+                <Maximize2 className="h-3 w-3" />
+                <span>Preview</span>
+              </button>
+            </div>
+          </div>
+          <select
+            id="studio-preview-thumbnail-select"
+            value={selectedPreviewThumb}
+            onChange={(e) => setSelectedPreviewThumb(e.target.value)}
+            className="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none"
+          >
+            <option value="auto">
+              Auto ({config.introMode === 'image' && hookAsset ? hookAsset.name : selectedSource?.filename || 'Project thumbnail'})
+            </option>
+            {customThumbnailUrl ? (
+              <option value="custom">Uploaded custom still image</option>
+            ) : null}
+            {imageAssets.map((asset) => (
+              <option key={asset.id} value={asset.id}>
+                {asset.name} ({asset.category})
+              </option>
+            ))}
+          </select>
+        </div>
 
         {(validationErrors.length > 0 || renderError) ? (
           <div
@@ -1349,6 +1458,25 @@ export function ShortBuilderTab({
           </div>
         ) : null}
       </div>
+
+      <ThumbnailPreviewModal
+        isOpen={thumbnailModalOpen}
+        onClose={() => setThumbnailModalOpen(false)}
+        title={config.youtubeTitle || project.title}
+        subtitle={selectedSource?.filename}
+        imageUrl={modalThumbnailUrl}
+        initialAspect="9:16"
+        metadata={[
+          config.quality === '2k' ? '1440×2560' : '1080×1920',
+          config.range,
+          config.introMode === 'image' ? 'Image Intro' : 'Source Frame',
+        ]}
+        pathLabel={`${project.slug}/output/`}
+        durationLabel={config.range}
+        hookText={config.hookText}
+        channelLogoUrl={logoAsset?.previewUrl}
+        channelName={`@${project.slug.replace(/-/g, '')}`}
+      />
     </div>
   );
 }

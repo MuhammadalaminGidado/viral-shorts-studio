@@ -1,0 +1,301 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import {
+  Bookmark,
+  Download,
+  Heart,
+  Image as ImageIcon,
+  Layers,
+  MessageCircle,
+  Share2,
+  X,
+} from 'lucide-react';
+import { MediaFallbackImage } from './MediaFallbackImage';
+
+export type ThumbnailAspect = '16:9' | '9:16';
+
+export interface ThumbnailPreviewModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  title: string;
+  subtitle?: string;
+  imageUrl?: string;
+  initialAspect?: ThumbnailAspect;
+  allowAspectToggle?: boolean;
+  metadata?: string[];
+  pathLabel?: string;
+  durationLabel?: string;
+  hookText?: string;
+  channelLogoUrl?: string;
+  channelName?: string;
+  actions?: ReactNode;
+}
+
+export function ThumbnailPreviewModal({
+  isOpen,
+  onClose,
+  title,
+  subtitle,
+  imageUrl,
+  initialAspect = '16:9',
+  allowAspectToggle = true,
+  metadata = [],
+  pathLabel,
+  durationLabel,
+  hookText,
+  channelLogoUrl,
+  channelName = '@channel',
+  actions,
+}: ThumbnailPreviewModalProps) {
+  const [aspect, setAspect] = useState<ThumbnailAspect>(initialAspect);
+  const [showShortsOverlay, setShowShortsOverlay] = useState(initialAspect === '9:16');
+
+  useEffect(() => {
+    if (isOpen) {
+      setAspect(initialAspect);
+      setShowShortsOverlay(initialAspect === '9:16');
+    }
+  }, [isOpen, initialAspect]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const isVertical = aspect === '9:16';
+
+  const handleDownloadStill = () => {
+    if (!imageUrl) return;
+    const safeName = title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    const link = document.createElement('a');
+    link.href = imageUrl;
+    link.download = `${safeName || 'video-thumbnail'}-preview.jpg`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Thumbnail preview: ${title}`}
+      data-testid="thumbnail-preview-modal"
+      onClick={onClose}
+    >
+      <div
+        className={`relative w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-2xl ${
+          isVertical ? 'max-w-lg' : 'max-w-3xl'
+        }`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-start justify-between gap-4 border-b border-zinc-800 px-5 py-3.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-xs text-zinc-400">
+              <ImageIcon className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span className="font-medium text-zinc-300">Still Thumbnail Preview</span>
+              {subtitle ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate font-mono text-[11px]">{subtitle}</span>
+                </>
+              ) : null}
+            </div>
+            <h3 className="mt-0.5 text-sm font-semibold text-zinc-100 truncate">
+              {title}
+            </h3>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close thumbnail preview"
+            className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-zinc-900 hover:text-zinc-100 shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-900/40 px-5 py-2.5">
+          <div className="flex items-center gap-2">
+            {allowAspectToggle ? (
+              <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+                {(['16:9', '9:16'] as ThumbnailAspect[]).map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => setAspect(opt)}
+                    className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                      aspect === opt
+                        ? 'bg-amber-500 text-zinc-950'
+                        : 'text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    {opt === '9:16' ? '9:16 Short' : '16:9 Source'}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => setShowShortsOverlay((v) => !v)}
+              aria-pressed={showShortsOverlay}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                showShortsOverlay
+                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Layers className="h-3 w-3" />
+              <span>{isVertical ? 'Shorts Safe Zone' : 'Feed Metadata'}</span>
+            </button>
+          </div>
+
+          {imageUrl ? (
+            <button
+              type="button"
+              onClick={handleDownloadStill}
+              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3 w-3" />
+              <span>Download Still</span>
+            </button>
+          ) : null}
+        </div>
+
+        {/* Canvas */}
+        <div className="flex justify-center bg-zinc-950 p-5">
+          <div
+            data-testid="thumbnail-modal-frame"
+            data-aspect={aspect}
+            className={`relative overflow-hidden rounded-lg border border-zinc-800 bg-black shadow-xl ${
+              isVertical ? 'aspect-[9/16] w-full max-w-[300px]' : 'aspect-video w-full'
+            }`}
+          >
+            <MediaFallbackImage
+              src={imageUrl}
+              alt={`${title} still thumbnail`}
+              fallbackLabel="No still thumbnail available"
+              className="h-full w-full object-cover"
+            />
+
+            {/* Subtle top/bottom contrast scrim when overlays are active */}
+            {showShortsOverlay ? (
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/80" />
+            ) : null}
+
+            {/* Optional Hook Caption for 9:16 Short still */}
+            {isVertical && hookText ? (
+              <div className="pointer-events-none absolute inset-x-4 top-1/2 -translate-y-1/2 flex justify-center">
+                <div className="rounded bg-black/60 px-3 py-1.5 text-center text-sm font-extrabold uppercase tracking-wide text-white shadow-lg">
+                  {hookText}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Duration stamp */}
+            {durationLabel ? (
+              <span
+                className={`pointer-events-none absolute right-2.5 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-100 tabular-nums ${
+                  isVertical && showShortsOverlay ? 'top-2.5' : 'bottom-2.5'
+                }`}
+              >
+                {durationLabel}
+              </span>
+            ) : null}
+
+            {/* Vertical Shorts UI safe-zone mockup */}
+            {showShortsOverlay && isVertical ? (
+              <>
+                <div className="pointer-events-none absolute right-2.5 bottom-14 flex flex-col items-center gap-3 text-white/85">
+                  <Heart className="h-4 w-4 drop-shadow" />
+                  <MessageCircle className="h-4 w-4 drop-shadow" />
+                  <Share2 className="h-4 w-4 drop-shadow" />
+                  <Bookmark className="h-4 w-4 drop-shadow" />
+                </div>
+                <div className="pointer-events-none absolute inset-x-3 bottom-3 pr-10">
+                  <div className="flex items-center gap-2">
+                    {channelLogoUrl ? (
+                      <img
+                        src={channelLogoUrl}
+                        alt={channelName}
+                        referrerPolicy="no-referrer"
+                        className="h-5 w-5 rounded-full object-cover border border-white/25"
+                      />
+                    ) : (
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-zinc-800 text-[9px] font-bold text-zinc-200 border border-white/20">
+                        {channelName.replace('@', '').slice(0, 1).toUpperCase() || 'C'}
+                      </span>
+                    )}
+                    <span className="text-[11px] font-semibold text-white drop-shadow truncate">
+                      {channelName}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs font-medium text-white/95 line-clamp-2 drop-shadow">
+                    {title}
+                  </p>
+                </div>
+              </>
+            ) : null}
+
+            {/* 16:9 Source feed overlay */}
+            {showShortsOverlay && !isVertical ? (
+              <div className="pointer-events-none absolute inset-x-4 bottom-3 pr-16">
+                <p className="text-sm font-semibold text-white drop-shadow truncate">
+                  {title}
+                </p>
+                {metadata.length > 0 ? (
+                  <p className="mt-0.5 text-[11px] text-zinc-200/90 font-mono tabular-nums truncate">
+                    {metadata.join(' · ')}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Footer Metadata & Actions */}
+        <div className="flex flex-col gap-3 border-t border-zinc-800 bg-zinc-900/30 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 space-y-0.5">
+            {metadata.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300 tabular-nums">
+                {metadata.map((item, idx) => (
+                  <span key={`${item}-${idx}`} className="inline-flex items-center gap-2">
+                    {idx > 0 ? (
+                      <span className="text-zinc-600" aria-hidden="true">
+                        ·
+                      </span>
+                    ) : null}
+                    <span className="font-mono">{item}</span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {pathLabel ? (
+              <p className="font-mono text-[11px] text-zinc-500 truncate">{pathLabel}</p>
+            ) : null}
+          </div>
+
+          {actions ? (
+            <div className="flex items-center gap-2 shrink-0">{actions}</div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,4 +1,12 @@
 import { useMemo, useState, type CSSProperties } from 'react';
+import {
+  Bookmark,
+  Heart,
+  Layers,
+  Maximize2,
+  MessageCircle,
+  Share2,
+} from 'lucide-react';
 import type { AssetItem, LogoPosition, RenderConfig } from '../types/studio';
 import {
   applyTextCase,
@@ -18,7 +26,11 @@ import { MediaFallbackImage } from './MediaFallbackImage';
 interface PhonePreviewProps {
   config: RenderConfig;
   sourceThumbnailUrl?: string;
+  thumbnailOverrideUrl?: string;
+  previewTitle?: string;
+  channelName?: string;
   allAssets: AssetItem[];
+  onExpandThumbnail?: () => void;
 }
 
 function logoPositionClass(pos: LogoPosition): string {
@@ -65,14 +77,22 @@ function buildOutlineTextShadow(
 export function PhonePreview({
   config,
   sourceThumbnailUrl,
+  thumbnailOverrideUrl,
+  previewTitle,
+  channelName = '@channel',
   allAssets,
+  onExpandThumbnail,
 }: PhonePreviewProps) {
   const clipDuration = Math.max(15, parseRangeToDuration(config.range));
   const totalDuration = INTRO_STILL_DURATION_SECONDS + clipDuration;
+  const [viewMode, setViewMode] = useState<'thumbnail' | 'timeline'>('timeline');
+  const [showShortsOverlay, setShowShortsOverlay] = useState<boolean>(true);
   const [previewTime, setPreviewTime] = useState<number>(4.5);
 
   const clampedTime = Math.min(totalDuration, Math.max(0, previewTime));
   const isIntroPhase = clampedTime < INTRO_STILL_DURATION_SECONDS;
+  const activePhase =
+    viewMode === 'thumbnail' ? 'thumbnail' : isIntroPhase ? 'intro' : 'clip';
 
   const cues = useMemo(() => parseSrt(config.srtContent), [config.srtContent]);
   const activeCue = getActiveCueAtRenderTime(
@@ -165,10 +185,13 @@ export function PhonePreview({
         : { top: '50%', transform: 'translateY(-50%)' }),
   };
 
+  const effectiveSourceThumb = thumbnailOverrideUrl || sourceThumbnailUrl;
   const introSrc =
-    config.introMode === 'image' && hookAsset?.previewUrl
+    thumbnailOverrideUrl ||
+    (config.introMode === 'image' && hookAsset?.previewUrl
       ? hookAsset.previewUrl
-      : sourceThumbnailUrl;
+      : sourceThumbnailUrl);
+  const thumbnailSrc = introSrc;
 
   const rawCaptionText =
     activeCue?.text || cues[0]?.text || 'Caption Position Preview';
@@ -177,60 +200,121 @@ export function PhonePreview({
     config.hookText || 'Opening Hook Caption',
     style.textCase
   );
+  const displayTitle = (previewTitle || config.youtubeTitle || 'Untitled Short').trim();
 
   return (
     <div className="flex flex-col items-center">
-      {/* Phase selector + time scrub */}
+      {/* Phase selector + time scrub / thumbnail controls */}
       <div className="w-full max-w-[300px] mb-3 space-y-2">
-        <div className="grid grid-cols-2 gap-1.5 rounded-md bg-zinc-900 p-1 border border-zinc-800">
+        <div className="grid grid-cols-3 gap-1 rounded-md bg-zinc-900 p-1 border border-zinc-800">
           <button
             type="button"
-            onClick={() => setPreviewTime(1.2)}
-            className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
-              isIntroPhase
+            onClick={() => setViewMode('thumbnail')}
+            className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              activePhase === 'thumbnail'
                 ? 'bg-amber-500 text-zinc-950'
                 : 'text-zinc-400 hover:text-zinc-100'
             }`}
           >
-            0–3s Still Intro
+            Thumbnail
           </button>
           <button
             type="button"
-            onClick={() => setPreviewTime(4.5)}
-            className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
-              !isIntroPhase
+            onClick={() => {
+              setViewMode('timeline');
+              setPreviewTime(1.2);
+            }}
+            className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              activePhase === 'intro'
+                ? 'bg-amber-500 text-zinc-950'
+                : 'text-zinc-400 hover:text-zinc-100'
+            }`}
+          >
+            0–3s Intro
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode('timeline');
+              setPreviewTime(4.5);
+            }}
+            className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              activePhase === 'clip'
                 ? 'bg-zinc-100 text-zinc-950'
                 : 'text-zinc-400 hover:text-zinc-100'
             }`}
           >
-            3s+ Active Clip
+            3s+ Clip
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label htmlFor="preview-scrub-slider" className="sr-only">
-            Preview timeline seconds
-          </label>
-          <input
-            id="preview-scrub-slider"
-            type="range"
-            min={0}
-            max={totalDuration}
-            step={0.5}
-            value={clampedTime}
-            onChange={(e) => setPreviewTime(Number.parseFloat(e.target.value))}
-            className="w-full accent-amber-500"
-          />
-          <span className="font-mono text-[11px] text-zinc-300 tabular-nums w-11 text-right">
-            {clampedTime.toFixed(1)}s
-          </span>
-        </div>
+        {activePhase === 'thumbnail' ? (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowShortsOverlay((v) => !v)}
+              aria-pressed={showShortsOverlay}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                showShortsOverlay
+                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Layers className="h-3 w-3" />
+              <span>Shorts UI</span>
+            </button>
+            <span className="font-mono text-[10px] text-zinc-500 tabular-nums truncate">
+              Still · {clipDuration}s clip
+            </span>
+            {onExpandThumbnail ? (
+              <button
+                type="button"
+                onClick={onExpandThumbnail}
+                aria-label="Open full-size thumbnail preview"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100 whitespace-nowrap shrink-0"
+              >
+                <Maximize2 className="h-3 w-3" />
+                <span>Expand</span>
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <label htmlFor="preview-scrub-slider" className="sr-only">
+              Preview timeline seconds
+            </label>
+            <input
+              id="preview-scrub-slider"
+              type="range"
+              min={0}
+              max={totalDuration}
+              step={0.5}
+              value={clampedTime}
+              onChange={(e) => setPreviewTime(Number.parseFloat(e.target.value))}
+              className="w-full accent-amber-500"
+            />
+            <span className="font-mono text-[11px] text-zinc-300 tabular-nums w-11 text-right shrink-0">
+              {clampedTime.toFixed(1)}s
+            </span>
+            {onExpandThumbnail ? (
+              <button
+                type="button"
+                onClick={onExpandThumbnail}
+                aria-label="Open full-size thumbnail preview"
+                title="Open full-size still thumbnail preview"
+                className="rounded-md border border-zinc-800 bg-zinc-950 p-1 text-zinc-400 transition-colors hover:border-zinc-600 hover:text-zinc-100 shrink-0"
+              >
+                <Maximize2 className="h-3 w-3" />
+              </button>
+            ) : null}
+          </div>
+        )}
       </div>
 
       {/* 9:16 Vertical Phone Canvas */}
       <div
         data-testid="phone-preview-canvas"
-        data-phase={isIntroPhase ? 'intro' : 'clip'}
+        data-phase={activePhase}
         className="relative w-[270px] h-[480px] overflow-hidden rounded-[22px] border-2 border-zinc-700 bg-zinc-950 shadow-2xl select-none"
       >
         {/* Background Layer */}
@@ -248,15 +332,82 @@ export function PhonePreview({
         ) : (
           <div className="absolute inset-0 overflow-hidden">
             <MediaFallbackImage
-              src={sourceThumbnailUrl}
+              src={effectiveSourceThumb}
               alt="Blurred video background"
               className="h-full w-full object-cover scale-110 blur-xl brightness-[0.35]"
             />
           </div>
         )}
 
-        {/* Phase 1: 0.0s - 3.0s Still-Image Intro */}
-        {isIntroPhase ? (
+        {/* Phase 0: Still-Image Thumbnail Preview (Shorts Feed View) */}
+        {activePhase === 'thumbnail' ? (
+          <div className="absolute inset-0">
+            <MediaFallbackImage
+              src={thumbnailSrc}
+              alt="Video still thumbnail preview"
+              fallbackLabel="No still thumbnail selected"
+              className="h-full w-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/10 to-black/80" />
+
+            {/* Styled hook caption preview */}
+            {config.hookText?.trim() ? (
+              <div
+                data-testid="preview-thumbnail-hook"
+                className="absolute z-20 flex flex-col pointer-events-none"
+                style={introContainerStyle}
+              >
+                <div
+                  className="inline-block rounded px-2.5 py-1.5"
+                  style={{
+                    ...captionTextStyle,
+                    fontSize: `${Math.max(13, captionFontPx)}px`,
+                  }}
+                >
+                  {renderedHookText}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Optional YouTube Shorts shelf overlay & safe zones */}
+            {showShortsOverlay ? (
+              <>
+                <div
+                  data-testid="preview-shorts-overlay"
+                  className="pointer-events-none absolute right-2.5 bottom-16 z-20 flex flex-col items-center gap-3 text-white/85"
+                >
+                  <Heart className="h-4 w-4 drop-shadow" />
+                  <MessageCircle className="h-4 w-4 drop-shadow" />
+                  <Share2 className="h-4 w-4 drop-shadow" />
+                  <Bookmark className="h-4 w-4 drop-shadow" />
+                </div>
+                <div className="pointer-events-none absolute inset-x-3 bottom-5 z-20 pr-10">
+                  <div className="flex items-center gap-1.5">
+                    {logoAsset?.previewUrl ? (
+                      <img
+                        src={logoAsset.previewUrl}
+                        alt={logoAsset.name}
+                        referrerPolicy="no-referrer"
+                        className="h-5 w-5 rounded-full object-cover border border-white/25"
+                      />
+                    ) : (
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-zinc-800 text-[9px] font-bold text-zinc-200 border border-white/20">
+                        {channelName.replace('@', '').slice(0, 1).toUpperCase() || 'C'}
+                      </span>
+                    )}
+                    <span className="text-[11px] font-semibold text-white drop-shadow truncate">
+                      {channelName}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-snug font-medium text-white/95 line-clamp-2 drop-shadow">
+                    {displayTitle}
+                  </p>
+                </div>
+              </>
+            ) : null}
+          </div>
+        ) : activePhase === 'intro' ? (
+          /* Phase 1: 0.0s - 3.0s Still-Image Intro */
           <div className="absolute inset-0">
             <MediaFallbackImage
               src={introSrc}
@@ -301,7 +452,7 @@ export function PhonePreview({
             <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 z-10 px-0.5">
               <div className="relative aspect-video w-full overflow-hidden border-y border-white/15 bg-black">
                 <MediaFallbackImage
-                  src={sourceThumbnailUrl}
+                  src={effectiveSourceThumb}
                   alt="Centered 16:9 source frame"
                   className="h-full w-full object-cover"
                 />
@@ -313,8 +464,8 @@ export function PhonePreview({
           </>
         )}
 
-        {/* Persistent Primary Brand Logo */}
-        {logoAsset ? (
+        {/* Persistent Primary Brand Logo (hidden under Shorts UI overlay in Thumbnail mode) */}
+        {logoAsset && !(activePhase === 'thumbnail' && showShortsOverlay) ? (
           <div
             className={`absolute z-30 pointer-events-none ${logoPositionClass(config.logoPos)}`}
             style={{
@@ -331,7 +482,7 @@ export function PhonePreview({
         ) : null}
 
         {/* Repeatable Timed Overlays (--overlay path@START-END) */}
-        {activeOverlays.length > 0 ? (
+        {activePhase !== 'thumbnail' && activeOverlays.length > 0 ? (
           <div className="absolute right-3 top-1/3 z-30 flex flex-col gap-1.5 pointer-events-none">
             {activeOverlays.map((ov) => (
               <div
@@ -355,11 +506,13 @@ export function PhonePreview({
         ) : null}
 
         {/* Bottom Canvas Metadata Overlay */}
-        <div className="absolute bottom-1 inset-x-0 flex justify-center pointer-events-none z-20">
-          <span className="font-mono text-[9px] text-zinc-400/80">
-            {config.quality === '2k' ? '1440×2560' : '1080×1920'}
-          </span>
-        </div>
+        {!(activePhase === 'thumbnail' && showShortsOverlay) ? (
+          <div className="absolute bottom-1 inset-x-0 flex justify-center pointer-events-none z-20">
+            <span className="font-mono text-[9px] text-zinc-400/80">
+              {config.quality === '2k' ? '1440×2560' : '1080×1920'}
+            </span>
+          </div>
+        ) : null}
       </div>
     </div>
   );

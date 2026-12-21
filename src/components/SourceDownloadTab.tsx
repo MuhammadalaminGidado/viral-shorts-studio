@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Download, Film, FolderInput, Sliders, Sparkles, Upload } from 'lucide-react';
+import { Download, Eye, Film, FolderInput, Sliders, Sparkles, Upload } from 'lucide-react';
 import type {
   DownloadRequest,
   LocalSourceUploadRequest,
@@ -12,6 +12,7 @@ import { validateBrowserMediaSize } from '../utils/audioExtractor';
 import type { ProgressUpdate } from '../utils/processProgress';
 import { MediaFallbackImage } from './MediaFallbackImage';
 import { ProcessProgressBar } from './ProcessProgressBar';
+import { ThumbnailPreviewModal } from './ThumbnailPreviewModal';
 
 interface SourceDownloadTabProps {
   project: ProjectData;
@@ -160,6 +161,8 @@ export function SourceDownloadTab({
   const [diskFilename, setDiskFilename] = useState('');
   const [diskQuality, setDiskQuality] = useState<VideoQuality>('1080p');
   const [isProbingFile, setIsProbingFile] = useState(false);
+  const [previewSource, setPreviewSource] = useState<SourceVideo | null>(null);
+  const [previewStaged, setPreviewStaged] = useState(false);
 
   useEffect(() => {
     setUrl(project.youtubeUrl || '');
@@ -167,6 +170,8 @@ export function SourceDownloadTab({
     setLocalDiskPath('');
     setDiskFilename('');
     setDiskQuality('1080p');
+    setPreviewSource(null);
+    setPreviewStaged(false);
     if (localFileInputRef.current) {
       localFileInputRef.current.value = '';
     }
@@ -533,11 +538,21 @@ export function SourceDownloadTab({
                 className="md:col-span-12 flex flex-wrap items-center justify-between gap-4 rounded-md border border-zinc-800 bg-zinc-950 p-3"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <MediaFallbackImage
-                    src={stagedVideo.thumbnailDataUrl}
-                    alt={`Staged video ${stagedVideo.file.name}`}
-                    className="h-14 w-24 shrink-0 rounded object-cover"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setPreviewStaged(true)}
+                    aria-label={`Preview still thumbnail for ${stagedVideo.file.name}`}
+                    className="group relative h-14 w-24 shrink-0 overflow-hidden rounded border border-zinc-800 focus:border-amber-500 focus:outline-none"
+                  >
+                    <MediaFallbackImage
+                      src={stagedVideo.thumbnailDataUrl}
+                      alt={`Staged video ${stagedVideo.file.name}`}
+                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                    />
+                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 text-white opacity-0 transition-all group-hover:bg-black/45 group-hover:opacity-100">
+                      <Eye className="h-4 w-4 drop-shadow" />
+                    </span>
+                  </button>
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-zinc-100 truncate">
                       {stagedVideo.file.name}
@@ -664,11 +679,21 @@ export function SourceDownloadTab({
                 className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between"
               >
                 <div className="flex items-center gap-4 min-w-0">
-                  <MediaFallbackImage
-                    src={video.thumbnailUrl}
-                    alt={`${video.filename} preview`}
-                    className="h-16 w-28 shrink-0 rounded object-cover"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSource(video)}
+                    aria-label={`Preview still thumbnail for ${video.filename}`}
+                    className="group relative h-16 w-28 shrink-0 overflow-hidden rounded border border-zinc-800 focus:border-amber-500 focus:outline-none"
+                  >
+                    <MediaFallbackImage
+                      src={video.thumbnailUrl}
+                      alt={`${video.filename} preview`}
+                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                    />
+                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 text-white opacity-0 transition-all group-hover:bg-black/45 group-hover:opacity-100">
+                      <Eye className="h-4 w-4 drop-shadow" />
+                    </span>
+                  </button>
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-zinc-100 truncate">
                       {video.filename}
@@ -693,6 +718,14 @@ export function SourceDownloadTab({
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
+                    onClick={() => setPreviewSource(video)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap shrink-0"
+                  >
+                    <Eye className="h-3.5 w-3.5 text-zinc-400" />
+                    <span>Preview</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => onAnalyzeSource(video)}
                     className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap shrink-0"
                   >
@@ -713,6 +746,85 @@ export function SourceDownloadTab({
           </div>
         )}
       </section>
+
+      <ThumbnailPreviewModal
+        isOpen={Boolean(previewSource)}
+        onClose={() => setPreviewSource(null)}
+        title={previewSource?.filename || ''}
+        subtitle={previewSource?.origin === 'local' ? 'Local Source' : 'YouTube Source'}
+        imageUrl={previewSource?.thumbnailUrl || project.thumbnailUrl}
+        initialAspect="16:9"
+        metadata={
+          previewSource
+            ? [
+                previewSource.resolution,
+                previewSource.quality,
+                previewSource.durationFormatted,
+                `${previewSource.sizeMb} MB`,
+              ]
+            : []
+        }
+        pathLabel={
+          previewSource
+            ? previewSource.localDiskPath || `${project.folderPath}/${previewSource.relativePath}`
+            : undefined
+        }
+        durationLabel={previewSource?.durationFormatted}
+        channelName={`@${project.slug.replace(/-/g, '')}`}
+        actions={
+          previewSource ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = previewSource;
+                  setPreviewSource(null);
+                  onAnalyzeSource(target);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                <span>Analyze</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = previewSource;
+                  setPreviewSource(null);
+                  onSendToStudio(target);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
+              >
+                <Sliders className="h-3.5 w-3.5" />
+                <span>Send to Studio</span>
+              </button>
+            </>
+          ) : null
+        }
+      />
+
+      <ThumbnailPreviewModal
+        isOpen={previewStaged && Boolean(stagedVideo)}
+        onClose={() => setPreviewStaged(false)}
+        title={stagedVideo?.filename || stagedVideo?.file.name || ''}
+        subtitle="Staged Local Video"
+        imageUrl={stagedVideo?.thumbnailDataUrl}
+        initialAspect="16:9"
+        metadata={
+          stagedVideo
+            ? [
+                stagedVideo.resolution,
+                stagedVideo.quality,
+                formatSecondsToTimecode(stagedVideo.durationSeconds),
+                `${stagedVideo.sizeMb} MB`,
+              ]
+            : []
+        }
+        durationLabel={
+          stagedVideo ? formatSecondsToTimecode(stagedVideo.durationSeconds) : undefined
+        }
+        channelName={`@${project.slug.replace(/-/g, '')}`}
+      />
     </div>
   );
 }
