@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { FolderOpen, Plus, X } from 'lucide-react';
 import type { ProjectSummary } from '../types/studio';
 import type { RunnerConfig } from '../services/studioApi';
@@ -24,6 +25,15 @@ export function ProjectsSidebar({
   isOpenMobile,
   onCloseMobile,
 }: ProjectsSidebarProps) {
+  useEffect(() => {
+    if (!isOpenMobile) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [isOpenMobile]);
+
   return (
     <>
       {isOpenMobile ? (
@@ -36,7 +46,7 @@ export function ProjectsSidebar({
 
       <aside
         aria-label="Project folders"
-        className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-zinc-800 bg-zinc-950 transition-transform duration-200 lg:static lg:z-auto lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-72 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950 transition-transform duration-200 lg:static lg:z-auto lg:h-full lg:translate-x-0 ${
           isOpenMobile ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -70,7 +80,7 @@ export function ProjectsSidebar({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        <div className="flex-1 overflow-y-auto overscroll-y-contain p-3 space-y-2">
           {projects.length === 0 ? (
             <div className="rounded-md border border-dashed border-zinc-800 p-4 text-center">
               <FolderOpen className="mx-auto h-5 w-5 text-zinc-600 mb-2" />

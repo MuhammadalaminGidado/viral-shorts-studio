@@ -23,7 +23,7 @@ export function TopBar({
   onToggleSidebar,
 }: TopBarProps) {
   return (
-    <header className="sticky top-0 z-30 border-b border-zinc-800 bg-zinc-950/95 backdrop-blur-sm">
+    <header className="sticky top-0 z-30 shrink-0 border-b border-zinc-800 bg-zinc-950/95 backdrop-blur-sm">
       <div className="flex h-14 items-center justify-between gap-4 md:gap-8 px-4 md:px-6">
         <div className="flex items-center gap-3 shrink-0">
           <button

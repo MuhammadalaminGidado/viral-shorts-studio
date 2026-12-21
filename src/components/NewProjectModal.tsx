@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { slugifyProjectName } from '../utils/timecode';
 import { ProcessProgressBar } from './ProcessProgressBar';
@@ -20,6 +20,15 @@ export function NewProjectModal({
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [customSlug, setCustomSlug] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -44,12 +53,12 @@ export function NewProjectModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto overscroll-contain bg-black/75 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="new-project-modal-title"
     >
-      <div className="w-full max-w-md rounded-lg border border-zinc-800 bg-zinc-950 p-6">
+      <div className="my-auto w-full max-w-md rounded-lg border border-zinc-800 bg-zinc-950 p-6">
         <div className="flex items-center justify-between border-b border-zinc-800 pb-3 mb-4">
           <h2
             id="new-project-modal-title"

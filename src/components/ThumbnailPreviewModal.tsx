@@ -69,13 +69,18 @@ export function ThumbnailPreviewModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
@@ -99,7 +104,7 @@ export function ThumbnailPreviewModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto overscroll-contain bg-black/80 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label={`Thumbnail preview: ${title}`}
@@ -107,7 +112,7 @@ export function ThumbnailPreviewModal({
       onClick={onClose}
     >
       <div
-        className={`relative w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-2xl ${
+        className={`relative my-auto w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-2xl ${
           isVertical ? 'max-w-lg' : 'max-w-3xl'
         }`}
         onClick={(e) => e.stopPropagation()}

@@ -6,9 +6,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 HOOK_DURATION = 3.0
+
+
+def log_line(message: str, error: bool = False) -> None:
+    ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    stream = sys.stderr if error else sys.stdout
+    for line in str(message).splitlines():
+        print(f"[{ts}] {line}", file=stream, flush=True)
 PROJECTS_ROOT = Path.home() / "Desktop" / "shorts_projects"
 FALLBACK_OUTPUT_DIR = Path.home() / "Desktop" / "clips"
 
@@ -311,7 +319,7 @@ def build_short(
     hook_frames = int(HOOK_DURATION * 30)
     effective_bg = "image" if bg_image else bg_mode
 
-    print(
+    log_line(
         f"Building Short ({quality.upper()} {out_w}x{out_h}):\n"
         f"  Project:     {project or 'standalone'}\n"
         f"  Source:      {video_path.name} ({start_sec:.2f}s -> {end_sec:.2f}s)\n"
@@ -641,7 +649,7 @@ def build_short(
         "-frames:v", "1", "-q:v", "2", str(thumb_path),
     ])
 
-    print(f"Done -> {final_output}\nThumbnail -> {thumb_path}")
+    log_line(f"Done -> {final_output}\nThumbnail -> {thumb_path}")
     return final_output
 
 
@@ -746,7 +754,7 @@ def main() -> None:
             quality=args.quality,
         )
     except Exception as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        log_line(f"Error: {exc}", error=True)
         sys.exit(1)
 
 

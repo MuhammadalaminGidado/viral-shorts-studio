@@ -7,13 +7,15 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -59,8 +61,44 @@ AUDIO_SESSIONS: dict[str, dict[str, Any]] = {}
 AUDIO_SESSIONS_LOCK = threading.Lock()
 
 
+LOG_TS_RE = re.compile(r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\]")
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def format_log_timestamp() -> str:
+    return f"[{datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')}]"
+
+
+def stamp_log(message: str) -> str:
+    text = message.rstrip()
+    if not text or LOG_TS_RE.match(text):
+        return text
+    return f"{format_log_timestamp()} {text}"
+
+
+def log_event(message: str, error: bool = False) -> None:
+    stream = sys.stderr if error else sys.stdout
+    for line in str(message).splitlines() or [""]:
+        print(stamp_log(line), file=stream, flush=True)
+
+
+@app.middleware("http")
+async def log_http_requests(request: Request, call_next):
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = round((time.perf_counter() - started) * 1000)
+    path = request.url.path
+    if request.url.query:
+        path = f"{path}?{request.url.query}"
+    if path.startswith("/api/") or response.status_code >= 400:
+        log_event(
+            f"{request.method} {path} {response.status_code} {elapsed_ms}ms",
+            error=response.status_code >= 500,
+        )
+    return response
 
 
 def slugify(text: str) -> str:
@@ -612,14 +650,21 @@ def run_render_job(
     output_meta: dict[str, Any],
 ) -> None:
     update_job(job_id, status="running", progress=15, stage="Rendering Short with FFmpeg...")
-    logs: list[str] = []
+    start_msg = stamp_log(f"Started render job {job_id} -> {output_filename}")
+    log_event(start_msg)
+    logs: list[str] = [start_msg]
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            JOBS[job_id]["logs"] = list(logs)
+            JOBS[job_id]["updatedAt"] = now_iso()
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         assert proc.stdout is not None
         for line in proc.stdout:
             text = line.rstrip()
             if text:
-                logs.append(text)
+                stamped = stamp_log(text)
+                logs.append(stamped)
                 with JOBS_LOCK:
                     JOBS[job_id]["logs"] = logs[-60:]
                     JOBS[job_id]["updatedAt"] = now_iso()
@@ -632,6 +677,12 @@ def run_render_job(
         outputs_meta[output_filename] = output_meta
         write_meta(pdir, meta)
 
+        done_msg = stamp_log(f"Completed render job {job_id} -> {output_filename}")
+        log_event(done_msg)
+        logs.append(done_msg)
+        with JOBS_LOCK:
+            if job_id in JOBS:
+                JOBS[job_id]["logs"] = logs[-60:]
         update_job(
             job_id,
             status="completed",
@@ -640,6 +691,12 @@ def run_render_job(
             outputClipId=output_filename,
         )
     except Exception as exc:
+        err_msg = stamp_log(f"Render job {job_id} failed: {exc}")
+        log_event(err_msg, error=True)
+        logs.append(err_msg)
+        with JOBS_LOCK:
+            if job_id in JOBS:
+                JOBS[job_id]["logs"] = logs[-60:]
         update_job(job_id, status="failed", stage="Failed", error=str(exc))
 
 
@@ -801,10 +858,13 @@ def download_video(project_id: str, req: DownloadRequest) -> dict[str, Any]:
     if req.output:
         cmd.extend(["--output", req.output])
 
+    log_event(f"Starting download for project '{project_id}' ({req.quality}): {req.url}")
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or "download_video.py failed").strip()
+        log_event(f"Download failed for project '{project_id}': {detail}", error=True)
         raise HTTPException(status_code=500, detail=detail)
+    log_event(f"Download finished for project '{project_id}'")
 
     meta = read_meta(pdir)
     meta["youtubeUrl"] = req.url
@@ -1391,10 +1451,11 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
         "progress": 5,
         "stage": f"Queued {out_name}...",
         "outputClipId": out_name,
-        "logs": [],
+        "logs": [stamp_log(f"Queued render job {job_id} -> {out_name}")],
         "createdAt": created,
         "updatedAt": created,
     }
+    log_event(f"Queued render job {job_id} for project '{project_id}' -> {out_name}")
     with JOBS_LOCK:
         JOBS[job_id] = job
 

@@ -32,6 +32,24 @@ import {
   buildTranscriptFromChunks,
   computeRemainingChunkIndices,
 } from './src/utils/transcriptionCheckpoint';
+import {
+  formatRequestLogLine,
+  prefixLogArgs,
+} from './src/utils/serverLog';
+
+const rawConsoleLog = console.log.bind(console);
+const rawConsoleWarn = console.warn.bind(console);
+const rawConsoleError = console.error.bind(console);
+
+console.log = (...args: unknown[]) => {
+  rawConsoleLog(...prefixLogArgs(args));
+};
+console.warn = (...args: unknown[]) => {
+  rawConsoleWarn(...prefixLogArgs(args));
+};
+console.error = (...args: unknown[]) => {
+  rawConsoleError(...prefixLogArgs(args));
+};
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -177,6 +195,26 @@ Rules:
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
+
+  app.use((req, res, next) => {
+    const startMs = Date.now();
+    res.on('finish', () => {
+      if (req.originalUrl.startsWith('/api/') || res.statusCode >= 400) {
+        const line = formatRequestLogLine(
+          req.method,
+          req.originalUrl,
+          res.statusCode,
+          Date.now() - startMs
+        );
+        if (res.statusCode >= 500) {
+          console.error(line);
+        } else {
+          console.log(line);
+        }
+      }
+    });
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'viral-shorts-studio' });

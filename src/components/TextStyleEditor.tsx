@@ -206,8 +206,8 @@ export function TextStyleEditor({
 
       {/* Text Color + Outline */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
-        <div className="sm:col-span-6 space-y-2">
-          <div className="flex items-center justify-between">
+        <div className="sm:col-span-6 min-w-0 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor={`${idPrefix}-text-color-hex`}
               className="text-xs font-medium text-zinc-300"
@@ -232,7 +232,7 @@ export function TextStyleEditor({
               ))}
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <label htmlFor={`${idPrefix}-text-color-picker`} className="sr-only">
               Text color picker
             </label>
@@ -241,19 +241,19 @@ export function TextStyleEditor({
               type="color"
               value={value.textColor}
               onChange={(e) => onChange({ textColor: e.target.value.toUpperCase() })}
-              className="h-9 w-11 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
+              className="h-9 w-10 shrink-0 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
             />
             <input
               id={`${idPrefix}-text-color-hex`}
               type="text"
               value={value.textColor}
               onChange={(e) => onChange({ textColor: e.target.value })}
-              className="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+              className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
             />
           </div>
         </div>
 
-        <div className="sm:col-span-6 space-y-2">
+        <div className="sm:col-span-6 min-w-0 space-y-2">
           <div className="flex items-center justify-between text-xs">
             <label
               htmlFor={`${idPrefix}-outline-color-hex`}
@@ -265,7 +265,7 @@ export function TextStyleEditor({
               {value.outlineWidth}px
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <label htmlFor={`${idPrefix}-outline-color-picker`} className="sr-only">
               Outline color picker
             </label>
@@ -274,14 +274,14 @@ export function TextStyleEditor({
               type="color"
               value={value.outlineColor}
               onChange={(e) => onChange({ outlineColor: e.target.value.toUpperCase() })}
-              className="h-9 w-11 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
+              className="h-9 w-10 shrink-0 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
             />
             <input
               id={`${idPrefix}-outline-color-hex`}
               type="text"
               value={value.outlineColor}
               onChange={(e) => onChange({ outlineColor: e.target.value })}
-              className="w-24 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+              className="w-20 shrink-0 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
             />
             <input
               aria-label="Outline stroke width"
@@ -293,7 +293,7 @@ export function TextStyleEditor({
               onChange={(e) =>
                 onChange({ outlineWidth: Number.parseInt(e.target.value, 10) })
               }
-              className="flex-1 accent-amber-500"
+              className="min-w-[60px] flex-1 accent-amber-500"
             />
           </div>
         </div>

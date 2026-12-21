@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Copy, Download, FolderOpen, Play, X } from 'lucide-react';
 import type { OutputClip, ProjectData } from '../types/studio';
 import { MediaFallbackImage } from './MediaFallbackImage';
@@ -12,6 +12,20 @@ export function OutputClipsTab({ project, onGoToStudio }: OutputClipsTabProps) {
   const [playingClip, setPlayingClip] = useState<OutputClip | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [folderNotice, setFolderNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!playingClip) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPlayingClip(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [playingClip]);
 
   const handleCopy = async (key: string, text: string) => {
     try {
@@ -211,12 +225,16 @@ export function OutputClipsTab({ project, onGoToStudio }: OutputClipsTabProps) {
       {/* Inline / Modal Video Player */}
       {playingClip ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto overscroll-contain bg-black/80 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="output-player-title"
+          onClick={() => setPlayingClip(null)}
         >
-          <div className="w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-950 p-4 space-y-3">
+          <div
+            className="my-auto w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-950 p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
               <h3
                 id="output-player-title"

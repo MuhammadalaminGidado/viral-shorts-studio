@@ -10,6 +10,13 @@ from pathlib import Path
 
 PROJECTS_ROOT = Path.home() / "Desktop" / "shorts_projects"
 
+
+def log_line(message: str, error: bool = False) -> None:
+    ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    stream = sys.stderr if error else sys.stdout
+    for line in str(message).splitlines():
+        print(f"[{ts}] {line}", file=stream, flush=True)
+
 QUALITY_HEIGHTS = {
     "720p": 720,
     "1080p": 1080,
@@ -166,13 +173,13 @@ def download_video(
 
     cmd.extend(["--print", "after_move:filepath", url])
 
-    print(f"Downloading ({quality.upper()} max) into project '{project_slug}' -> {source_dir}")
+    log_line(f"Downloading ({quality.upper()} max) into project '{project_slug}' -> {source_dir}")
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.stdout:
-        print(result.stdout.strip())
+        log_line(result.stdout.strip())
     if result.returncode != 0:
         if result.stderr:
-            print(result.stderr.strip(), file=sys.stderr)
+            log_line(result.stderr.strip(), error=True)
         raise RuntimeError("yt-dlp failed to download the video.")
 
     printed_lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
@@ -185,7 +192,7 @@ def download_video(
 
     update_project_json(project_dir, url, quality, downloaded_file, section_range=section_range)
     if downloaded_file:
-        print(f"Saved -> {downloaded_file}")
+        log_line(f"Saved -> {downloaded_file}")
         return downloaded_file
     return source_dir
 
@@ -217,7 +224,7 @@ def main() -> None:
             cookies_browser=args.cookies,
         )
     except Exception as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        log_line(f"Error: {exc}", error=True)
         sys.exit(1)
 
 

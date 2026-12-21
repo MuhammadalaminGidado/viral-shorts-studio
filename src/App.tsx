@@ -78,6 +78,12 @@ function StudioWorkspace() {
   const [localAnalysisProgress, setLocalAnalysisProgress] = useState<ProgressUpdate | null>(null);
   const [localUploadProgress, setLocalUploadProgress] = useState<ProgressUpdate | null>(null);
   const [assetUploadProgress, setAssetUploadProgress] = useState<ProgressUpdate | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
+  }, [activeTab, selectedProjectId]);
 
   const handleUpdateRunnerConfig = (next: RunnerConfig) => {
     setRunnerConfig(next);
@@ -323,7 +329,10 @@ function StudioWorkspace() {
           onCloseMobile={() => setIsSidebarOpenMobile(false)}
         />
 
-        <main className="flex-1 min-w-0 overflow-y-auto px-4 py-6 md:px-8">
+        <main
+          ref={mainRef}
+          className="flex-1 min-w-0 lg:overflow-y-auto lg:overscroll-y-contain lg:[scrollbar-gutter:stable] px-4 py-6 md:px-8"
+        >
           {projectsQuery.isError ? (
             <div
               role="alert"

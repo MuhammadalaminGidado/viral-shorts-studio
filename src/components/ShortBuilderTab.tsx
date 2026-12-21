@@ -946,7 +946,7 @@ export function ShortBuilderTab({
       </div>
 
       {/* Right Panel: Preview Before Render & Render Action */}
-      <div className="xl:col-span-5 xl:sticky xl:top-20 space-y-4 rounded-lg border border-zinc-800 bg-zinc-900/40 p-5">
+      <div className="xl:col-span-5 xl:sticky xl:top-0 xl:max-h-[calc(100vh-5.5rem)] xl:overflow-y-auto xl:overscroll-y-contain space-y-4 rounded-lg border border-zinc-800 bg-zinc-900/40 p-5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-zinc-100">
             Preview Before Render
