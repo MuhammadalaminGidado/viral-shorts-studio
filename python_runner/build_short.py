@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -254,6 +255,7 @@ def build_short(
     caption_alignment: int = 8,
     caption_margin_x: int = 48,
     hook_position: str = "top",
+    hook_style: dict | None = None,
     logo_path: Path | None = None,
     logo_pos: str = "bottom-center",
     logo_width: int = 260,
@@ -450,34 +452,156 @@ def build_short(
         is_italic = 1 if font_italic else 0
         ass_primary = hex_to_ass_color(text_color, 1.0)
 
-        if caption_bg_style == "box":
-            border_style = 3
-            ass_outline = hex_to_ass_color(caption_bg_color, caption_bg_opacity)
-            ass_back = "&H00000000"
-            eff_outline_w = max(4, round(max(2.0, outline_width) * 1.8 * scale_factor))
-            eff_shadow = 0
-        elif caption_bg_style == "none":
-            border_style = 1
-            ass_outline = hex_to_ass_color(outline_color, 1.0)
-            ass_back = "&H00000000"
-            eff_outline_w = round(max(0.0, outline_width) * scale_factor, 1)
-            eff_shadow = 0
-        else:
-            border_style = 1
-            ass_outline = hex_to_ass_color(outline_color, 1.0)
-            ass_back = "&H88000000"
-            eff_outline_w = round(max(0.0, outline_width) * scale_factor, 1)
-            eff_shadow = 2
+        def _make_style_params(
+            f_name: str,
+            f_size: int,
+            f_weight: str,
+            f_italic: bool,
+            t_color: str,
+            o_color: str,
+            o_width: float,
+            bg_st: str,
+            bg_col: str,
+            bg_op: float,
+            sp: int,
+            al: int,
+            m_v: int,
+            m_h: int,
+        ) -> dict:
+            safe_al = clamp_alignment_to_bg(al)
+            safe_mv = max(24, min(max_bg_caption_margin(f_size), int(m_v)))
+            if bg_st == "box":
+                b_style = 3
+                a_out = hex_to_ass_color(bg_col, bg_op)
+                a_back = "&H00000000"
+                e_ow = max(4, round(max(2.0, o_width) * 1.8 * scale_factor))
+                e_sh = 0
+            elif bg_st == "none":
+                b_style = 1
+                a_out = hex_to_ass_color(o_color, 1.0)
+                a_back = "&H00000000"
+                e_ow = round(max(0.0, o_width) * scale_factor, 1)
+                e_sh = 0
+            else:
+                b_style = 1
+                a_out = hex_to_ass_color(o_color, 1.0)
+                a_back = "&H88000000"
+                e_ow = round(max(0.0, o_width) * scale_factor, 1)
+                e_sh = 2
+            return {
+                "font": f_name.replace(",", "").replace("'", ""),
+                "size": round(f_size * scale_factor),
+                "bold": 1 if f_weight in ("bold", "black") else 0,
+                "italic": 1 if f_italic else 0,
+                "spacing": round(sp * scale_factor),
+                "primary": hex_to_ass_color(t_color, 1.0),
+                "outline": a_out,
+                "back": a_back,
+                "border_style": b_style,
+                "outline_w": e_ow,
+                "shadow": e_sh,
+                "align": safe_al,
+                "margin_v": round(safe_mv * scale_factor),
+                "margin_h": round(m_h * scale_factor),
+            }
 
-        safe_font = font_name.replace(",", "").replace("'", "")
-        subtitle_style = (
-            f"FontName={safe_font},FontSize={eff_font_sz},Bold={is_bold},Italic={is_italic},"
-            f"Spacing={eff_spacing},PrimaryColour={ass_primary},OutlineColour={ass_outline},"
-            f"BackColour={ass_back},BorderStyle={border_style},"
-            f"Outline={eff_outline_w},Shadow={eff_shadow},Alignment={eff_align},"
-            f"MarginV={eff_margin_v},MarginL={eff_margin_h},MarginR={eff_margin_h}"
-        )
-        filters.append(f"{current_v}subtitles=captions.srt:force_style='{subtitle_style}'[v_out]")
+        if hook_style:
+            # Dual-style ASS file so 0-3s Hook Caption and 3s+ Subtitles render independently
+            sub_p = _make_style_params(
+                font_name, font_size, font_weight, font_italic,
+                text_color, outline_color, outline_width,
+                caption_bg_style, caption_bg_color, caption_bg_opacity,
+                letter_spacing, eff_align, safe_margin_top, caption_margin_x,
+            )
+            hs = hook_style
+            hk_case = str(hs.get("textCase") or text_case)
+            hk_p = _make_style_params(
+                str(hs.get("font") or font_name),
+                int(hs.get("fontSize") or font_size),
+                str(hs.get("fontWeight") or font_weight),
+                bool(hs.get("fontItalic") if "fontItalic" in hs else font_italic),
+                str(hs.get("textColor") or text_color),
+                str(hs.get("outlineColor") or outline_color),
+                float(hs.get("outlineWidth") if hs.get("outlineWidth") is not None else outline_width),
+                str(hs.get("bgStyle") or caption_bg_style),
+                str(hs.get("bgColor") or caption_bg_color),
+                float(hs.get("bgOpacity") if hs.get("bgOpacity") is not None else caption_bg_opacity),
+                int(hs.get("letterSpacing") if hs.get("letterSpacing") is not None else letter_spacing),
+                int(hs.get("alignment") or eff_align),
+                int(hs.get("marginV") or safe_margin_top),
+                int(hs.get("marginX") or caption_margin_x),
+            )
+
+            def _ass_ts(sec: float) -> str:
+                total_cs = max(0, round(sec * 100))
+                h, rem = divmod(total_cs, 360000)
+                m, rem = divmod(rem, 6000)
+                s, cs = divmod(rem, 100)
+                return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+            def _style_line(name: str, p: dict) -> str:
+                return (
+                    f"Style: {name},{p['font']},{p['size']},{p['primary']},&H000000FF,"
+                    f"{p['outline']},{p['back']},{p['bold']},{p['italic']},0,0,100,100,"
+                    f"{p['spacing']},0,{p['border_style']},{p['outline_w']},{p['shadow']},"
+                    f"{p['align']},{p['margin_h']},{p['margin_h']},{p['margin_v']},1"
+                )
+
+            parsed_norm = parse_srt_blocks(normalized_srt)
+            ev_lines = []
+            for idx, (st, en, txt) in enumerate(parsed_norm):
+                clean_txt = re.sub(r"^\{\\an\d+\}", "", txt).replace("\n", "\\N")
+                if idx == 0:
+                    base_hk_txt = (hook_text or clean_txt).replace("\n", "\\N")
+                    hk_txt = apply_text_case(base_hk_txt, hk_case)
+                    ev_lines.append(f"Dialogue: 0,{_ass_ts(st)},{_ass_ts(en)},Hook,,0,0,0,,{hk_txt}")
+                else:
+                    ev_lines.append(f"Dialogue: 0,{_ass_ts(st)},{_ass_ts(en)},Subtitle,,0,0,0,,{clean_txt}")
+
+            ass_content = (
+                "[Script Info]\nScriptType: v4.00+\n"
+                f"PlayResX: {out_w}\nPlayResY: {out_h}\nWrapStyle: 0\n\n"
+                "[V4+ Styles]\n"
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+                "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+                "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                f"{_style_line('Hook', hk_p)}\n"
+                f"{_style_line('Subtitle', sub_p)}\n\n"
+                "[Events]\n"
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                + "\n".join(ev_lines) + "\n"
+            )
+            (tmp_dir / "captions.ass").write_text(ass_content, encoding="utf-8")
+            filters.append(f"{current_v}ass=captions.ass[v_out]")
+        else:
+            if caption_bg_style == "box":
+                border_style = 3
+                ass_outline = hex_to_ass_color(caption_bg_color, caption_bg_opacity)
+                ass_back = "&H00000000"
+                eff_outline_w = max(4, round(max(2.0, outline_width) * 1.8 * scale_factor))
+                eff_shadow = 0
+            elif caption_bg_style == "none":
+                border_style = 1
+                ass_outline = hex_to_ass_color(outline_color, 1.0)
+                ass_back = "&H00000000"
+                eff_outline_w = round(max(0.0, outline_width) * scale_factor, 1)
+                eff_shadow = 0
+            else:
+                border_style = 1
+                ass_outline = hex_to_ass_color(outline_color, 1.0)
+                ass_back = "&H88000000"
+                eff_outline_w = round(max(0.0, outline_width) * scale_factor, 1)
+                eff_shadow = 2
+
+            safe_font = font_name.replace(",", "").replace("'", "")
+            subtitle_style = (
+                f"FontName={safe_font},FontSize={eff_font_sz},Bold={is_bold},Italic={is_italic},"
+                f"Spacing={eff_spacing},PrimaryColour={ass_primary},OutlineColour={ass_outline},"
+                f"BackColour={ass_back},BorderStyle={border_style},"
+                f"Outline={eff_outline_w},Shadow={eff_shadow},Alignment={eff_align},"
+                f"MarginV={eff_margin_v},MarginL={eff_margin_h},MarginR={eff_margin_h}"
+            )
+            filters.append(f"{current_v}subtitles=captions.srt:force_style='{subtitle_style}'[v_out]")
 
         filters.extend([
             "[3:a]adelay=2850|2850[hit_del]",
@@ -554,6 +678,12 @@ def main() -> None:
     parser.add_argument("--caption-align", type=int, choices=range(1, 10), default=8)
     parser.add_argument("--caption-margin-x", type=int, default=48)
     parser.add_argument("--hook-pos", choices=["auto", "top", "center", "bottom"], default="center")
+    parser.add_argument(
+        "--hook-style-json",
+        type=str,
+        default=None,
+        help="Optional JSON dict overriding 0-3s hook caption styling independently from subtitles",
+    )
 
     parser.add_argument("--logo", type=Path, default=None)
     parser.add_argument(
@@ -571,6 +701,12 @@ def main() -> None:
 
     try:
         parsed_overlays = [parse_overlay_spec(spec) for spec in args.overlay]
+        parsed_hook_style = None
+        if args.hook_style_json:
+            loaded = json.loads(args.hook_style_json)
+            if not isinstance(loaded, dict):
+                raise ValueError("--hook-style-json must be a JSON object.")
+            parsed_hook_style = loaded
         build_short(
             video_path=args.video.expanduser().resolve(),
             srt_path=args.captions.expanduser().resolve(),
@@ -599,6 +735,7 @@ def main() -> None:
             caption_alignment=args.caption_align,
             caption_margin_x=args.caption_margin_x,
             hook_position=args.hook_pos,
+            hook_style=parsed_hook_style,
             logo_path=args.logo.expanduser().resolve() if args.logo else None,
             logo_pos=args.logo_pos,
             logo_width=args.logo_width,

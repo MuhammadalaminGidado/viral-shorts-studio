@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Image as ImageIcon,
   Maximize2,
   Play,
@@ -14,25 +15,19 @@ import {
 import type {
   AssetItem,
   BackgroundMode,
-  CaptionBgStyle,
-  CaptionFontWeight,
-  HookPosition,
   LogoPosition,
   ProjectData,
   RenderConfig,
   RenderJob,
   ShortRenderQuality,
-  TextCaseMode,
+  TextStyleConfig,
   TimedOverlay,
 } from '../types/studio';
 import {
-  CAPTION_ALIGNMENT_GRID,
-  CAPTION_STYLE_PRESETS,
-  STUDIO_FONT_CATALOG,
-  TEXT_COLOR_SWATCHES,
-  TEXT_POSITION_PRESETS,
-  getMaxBgCaptionMargin,
-  resolveCaptionStyle,
+  configToSubtitleTextStyle,
+  resolveHookStyle,
+  resolveSubtitleStyle,
+  textStyleToSubtitlePatch,
 } from '../utils/captionStyle';
 import {
   buildCliPreviewCommand,
@@ -42,6 +37,7 @@ import {
 } from '../utils/timecode';
 import { PhonePreview } from './PhonePreview';
 import { ProcessProgressBar } from './ProcessProgressBar';
+import { TextStyleEditor } from './TextStyleEditor';
 import { ThumbnailPreviewModal } from './ThumbnailPreviewModal';
 
 interface ShortBuilderTabProps {
@@ -55,13 +51,6 @@ interface ShortBuilderTabProps {
   onRenderShort: (config: RenderConfig) => void;
   onViewOutputs: () => void;
 }
-
-const FONT_CATEGORIES = [
-  'Impact & Display',
-  'Modern Sans',
-  'Editorial Serif',
-  'Monospace',
-] as const;
 
 const LOGO_POSITIONS: Array<{ id: LogoPosition; label: string }> = [
   { id: 'top-left', label: 'Top Left' },
@@ -83,6 +72,11 @@ export function ShortBuilderTab({
   onViewOutputs,
 }: ShortBuilderTabProps) {
   const [config, setConfig] = useState<RenderConfig>(initialConfig);
+  const [activeTextTab, setActiveTextTab] = useState<'caption' | 'subtitles'>('caption');
+  const [requestedPhase, setRequestedPhase] = useState<
+    { phase: 'thumbnail' | 'intro' | 'clip'; nonce: number } | undefined
+  >(undefined);
+  const [srtExpanded, setSrtExpanded] = useState(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [cliExpanded, setCliExpanded] = useState(false);
@@ -108,7 +102,102 @@ export function ShortBuilderTab({
     onChangeConfig(next);
   };
 
-  const resolvedStyle = resolveCaptionStyle(config);
+  const resolvedSubStyle = resolveSubtitleStyle(config);
+  const resolvedHookStyle = resolveHookStyle(config);
+
+  const updateSubtitleStyle = (patch: Partial<TextStyleConfig>) => {
+    // Snapshot current hook style before changing flat subtitle fields so Caption stays independent
+    const preservedHook: TextStyleConfig = {
+      font: resolvedHookStyle.font,
+      fontSize: resolvedHookStyle.fontSize,
+      fontWeight: resolvedHookStyle.fontWeight,
+      fontItalic: resolvedHookStyle.fontItalic,
+      textCase: resolvedHookStyle.textCase,
+      textColor: resolvedHookStyle.textColor,
+      outlineColor: resolvedHookStyle.outlineColor,
+      outlineWidth: resolvedHookStyle.outlineWidth,
+      bgStyle: resolvedHookStyle.bgStyle,
+      bgColor: resolvedHookStyle.bgColor,
+      bgOpacity: resolvedHookStyle.bgOpacity,
+      letterSpacing: resolvedHookStyle.letterSpacing,
+      alignment: resolvedHookStyle.alignment,
+      marginV: resolvedHookStyle.marginV,
+      marginX: resolvedHookStyle.marginX,
+    };
+    update({
+      ...textStyleToSubtitlePatch(patch),
+      hookStyle: config.hookStyle ? config.hookStyle : preservedHook,
+    });
+  };
+
+  const updateHookStyle = (patch: Partial<TextStyleConfig>) => {
+    const nextHook: TextStyleConfig = {
+      font: resolvedHookStyle.font,
+      fontSize: resolvedHookStyle.fontSize,
+      fontWeight: resolvedHookStyle.fontWeight,
+      fontItalic: resolvedHookStyle.fontItalic,
+      textCase: resolvedHookStyle.textCase,
+      textColor: resolvedHookStyle.textColor,
+      outlineColor: resolvedHookStyle.outlineColor,
+      outlineWidth: resolvedHookStyle.outlineWidth,
+      bgStyle: resolvedHookStyle.bgStyle,
+      bgColor: resolvedHookStyle.bgColor,
+      bgOpacity: resolvedHookStyle.bgOpacity,
+      letterSpacing: resolvedHookStyle.letterSpacing,
+      alignment: resolvedHookStyle.alignment,
+      marginV: resolvedHookStyle.marginV,
+      marginX: resolvedHookStyle.marginX,
+      ...patch,
+    };
+    const nextHookPos =
+      patch.alignment !== undefined
+        ? patch.alignment <= 3
+          ? 'bottom'
+          : 'top'
+        : config.hookPosition;
+    update({
+      hookStyle: nextHook,
+      hookPosition: nextHookPos,
+    });
+  };
+
+  const handleCopyHookToSubtitles = () => {
+    update({
+      ...textStyleToSubtitlePatch({
+        font: resolvedHookStyle.font,
+        fontSize: resolvedHookStyle.fontSize,
+        fontWeight: resolvedHookStyle.fontWeight,
+        fontItalic: resolvedHookStyle.fontItalic,
+        textCase: resolvedHookStyle.textCase,
+        textColor: resolvedHookStyle.textColor,
+        outlineColor: resolvedHookStyle.outlineColor,
+        outlineWidth: resolvedHookStyle.outlineWidth,
+        bgStyle: resolvedHookStyle.bgStyle,
+        bgColor: resolvedHookStyle.bgColor,
+        bgOpacity: resolvedHookStyle.bgOpacity,
+        letterSpacing: resolvedHookStyle.letterSpacing,
+        alignment: resolvedHookStyle.alignment,
+        marginV: resolvedHookStyle.marginV,
+        marginX: resolvedHookStyle.marginX,
+      }),
+    });
+  };
+
+  const handleCopySubtitlesToHook = () => {
+    const copied = configToSubtitleTextStyle(config);
+    update({
+      hookStyle: copied,
+      hookPosition: copied.alignment <= 3 ? 'bottom' : 'top',
+    });
+  };
+
+  const switchTextTab = (tab: 'caption' | 'subtitles') => {
+    setActiveTextTab(tab);
+    setRequestedPhase((prev) => ({
+      phase: tab === 'caption' ? 'thumbnail' : 'clip',
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  };
 
   const allAssets = [...project.assets, ...sharedAssets];
   const logoAndOverlayAssets = allAssets.filter(
@@ -119,18 +208,14 @@ export function ShortBuilderTab({
     (a) => a.category === 'hookImage' || a.category === 'bgImage'
   );
   const bgmAssets = allAssets.filter((a) => a.category === 'bgm');
-
   const imageAssets = allAssets.filter((a) => a.category !== 'bgm');
+
   const logoAsset = allAssets.find((a) => a.id === config.logoAssetId);
   const hookAsset = allAssets.find((a) => a.id === config.hookImageAssetId);
-
   const selectedSource =
-    project.sources.find((s) => s.id === config.sourceVideoId) ??
-    project.sources[0];
+    project.sources.find((s) => s.id === config.sourceVideoId) ?? project.sources[0];
 
-  const baseSourceThumbnailUrl =
-    selectedSource?.thumbnailUrl ?? project.thumbnailUrl;
-
+  const baseSourceThumbnailUrl = selectedSource?.thumbnailUrl ?? project.thumbnailUrl;
   const thumbnailOverrideUrl =
     selectedPreviewThumb === 'custom' && customThumbnailUrl
       ? customThumbnailUrl
@@ -173,10 +258,7 @@ export function ShortBuilderTab({
     update({ overlays: [...config.overlays, nextOverlay] });
   };
 
-  const handleUpdateOverlay = (
-    overlayId: string,
-    patch: Partial<TimedOverlay>
-  ) => {
+  const handleUpdateOverlay = (overlayId: string, patch: Partial<TimedOverlay>) => {
     update({
       overlays: config.overlays.map((ov) =>
         ov.id === overlayId ? { ...ov, ...patch } : ov
@@ -202,13 +284,13 @@ export function ShortBuilderTab({
 
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-start">
-      {/* Left Panel: Studio Controls */}
+      {/* Left Panel: Studio Controls (4 non-redundant sections) */}
       <div className="xl:col-span-7 space-y-6 rounded-lg border border-zinc-800 bg-zinc-900/40 p-5 md:p-6">
-        {/* 1. Source & Output Resolution */}
+        {/* 1. Source & Background */}
         <section className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-zinc-100">
-              Source & Canvas Geometry
+              Source & Background
             </h2>
             <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 shrink-0">
               {(['1080p', '2k'] as ShortRenderQuality[]).map((q) => (
@@ -277,120 +359,9 @@ export function ShortBuilderTab({
               />
             </div>
           </div>
-        </section>
 
-        <hr className="border-zinc-800" />
-
-        {/* 2. Still-Image Intro (0.0s - 3.0s) */}
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Still-Image Intro (0.0s–3.0s)
-              </h3>
-              <p className="text-xs text-zinc-400">
-                No AI voiceover — burns opening hook over still frame with tension riser & bass hit.
-              </p>
-            </div>
-            <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
-              <button
-                type="button"
-                onClick={() => update({ introMode: 'timestamp' })}
-                className={`rounded px-2.5 py-1 text-xs font-medium ${
-                  config.introMode === 'timestamp'
-                    ? 'bg-zinc-100 text-zinc-950'
-                    : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                Frame Timestamp
-              </button>
-              <button
-                type="button"
-                onClick={() => update({ introMode: 'image' })}
-                className={`rounded px-2.5 py-1 text-xs font-medium ${
-                  config.introMode === 'image'
-                    ? 'bg-zinc-100 text-zinc-950'
-                    : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                Custom Hook Image
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
-            <div className="sm:col-span-7">
-              <label
-                htmlFor="studio-hook-text"
-                className="block text-xs font-medium text-zinc-300 mb-1.5"
-              >
-                Opening Hook Text (3–8 words)
-              </label>
-              <input
-                id="studio-hook-text"
-                type="text"
-                value={config.hookText}
-                onChange={(e) => update({ hookText: e.target.value })}
-                placeholder="Why raising $10M broke their product"
-                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
-              />
-            </div>
-
-            {config.introMode === 'timestamp' ? (
-              <div className="sm:col-span-5">
-                <label
-                  htmlFor="studio-hook-at"
-                  className="block text-xs font-medium text-zinc-300 mb-1.5"
-                >
-                  hookAt Timestamp
-                </label>
-                <input
-                  id="studio-hook-at"
-                  type="text"
-                  value={config.hookAt}
-                  onChange={(e) => update({ hookAt: e.target.value })}
-                  placeholder="04:16"
-                  className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
-                />
-              </div>
-            ) : (
-              <div className="sm:col-span-5">
-                <label
-                  htmlFor="studio-hook-image"
-                  className="block text-xs font-medium text-zinc-300 mb-1.5"
-                >
-                  Custom hookImage
-                </label>
-                <select
-                  id="studio-hook-image"
-                  value={config.hookImageAssetId || ''}
-                  onChange={(e) => {
-                    const asset = hookImageAssets.find((a) => a.id === e.target.value);
-                    update({
-                      hookImageAssetId: asset?.id,
-                      hookImagePath: asset?.relativePath,
-                    });
-                  }}
-                  className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
-                >
-                  <option value="">Select hook image...</option>
-                  {hookImageAssets.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.originalFilename})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-        </section>
-
-        <hr className="border-zinc-800" />
-
-        {/* 3. 9:16 Background */}
-        <section className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-zinc-100">9:16 Background</h3>
+          <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs font-medium text-zinc-300">9:16 Background</span>
             <div className="grid grid-cols-3 gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5 w-48">
               {(['blur', 'solid', 'image'] as BackgroundMode[]).map((mode) => (
                 <button
@@ -461,558 +432,221 @@ export function ShortBuilderTab({
 
         <hr className="border-zinc-800" />
 
-        {/* 4. Typography & Text Customization */}
+        {/* 2. Separate Caption & Subtitles Editor */}
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-zinc-100">
-                Typography & Text Style
+                Caption & Subtitles
               </h3>
               <p className="text-xs text-zinc-400">
-                Applies across burned captions and the 3.0s still intro hook.
+                Style the 0–3s opening caption and 3s+ dialogue subtitles independently.
               </p>
             </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {CAPTION_STYLE_PRESETS.map((preset) => {
-                const isActive =
-                  resolvedStyle.font === preset.patch.font &&
-                  resolvedStyle.textColor.toUpperCase() ===
-                    (preset.patch.textColor ?? '').toUpperCase();
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => update(preset.patch)}
-                    className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      isActive
-                        ? 'border-amber-500 bg-amber-500/15 text-amber-300'
-                        : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
+            <div
+              role="tablist"
+              aria-label="Text layer editor"
+              className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTextTab === 'caption'}
+                data-testid="tab-caption-editor"
+                onClick={() => switchTextTab('caption')}
+                className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTextTab === 'caption'
+                    ? 'bg-amber-500 text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Caption (0–3s Hook)
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTextTab === 'subtitles'}
+                data-testid="tab-subtitles-editor"
+                onClick={() => switchTextTab('subtitles')}
+                className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTextTab === 'subtitles'
+                    ? 'bg-amber-500 text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Subtitles (3s+ Dialogue)
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-            <div className="sm:col-span-6">
-              <label
-                htmlFor="studio-caption-font"
-                className="block text-xs font-medium text-zinc-300 mb-1.5"
-              >
-                Font Family ({STUDIO_FONT_CATALOG.length} styles)
-              </label>
-              <select
-                id="studio-caption-font"
-                value={resolvedStyle.font}
-                onChange={(e) => update({ font: e.target.value })}
-                style={{ fontFamily: resolvedStyle.cssFontFamily }}
-                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
-              >
-                {FONT_CATEGORIES.map((category) => (
-                  <optgroup key={category} label={category}>
-                    {STUDIO_FONT_CATALOG.filter((f) => f.category === category).map((f) => (
-                      <option key={f.name} value={f.name}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </div>
-
-            <div className="sm:col-span-3">
-              <label
-                htmlFor="studio-caption-size"
-                className="block text-xs font-medium text-zinc-300 mb-1.5 whitespace-nowrap"
-              >
-                Font Size (px)
-              </label>
-              <input
-                id="studio-caption-size"
-                type="number"
-                min={24}
-                max={120}
-                value={resolvedStyle.fontSize}
-                onChange={(e) =>
-                  update({ fontSize: Number.parseInt(e.target.value || '64', 10) })
-                }
-                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 tabular-nums focus:border-amber-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="sm:col-span-3">
-              <div className="flex justify-between text-xs font-medium text-zinc-300 mb-1.5">
-                <label htmlFor="studio-letter-spacing">Tracking</label>
-                <span className="font-mono text-zinc-400 tabular-nums">
-                  {resolvedStyle.letterSpacing}px
-                </span>
-              </div>
-              <input
-                id="studio-letter-spacing"
-                type="range"
-                min={-2}
-                max={10}
-                step={1}
-                value={resolvedStyle.letterSpacing}
-                onChange={(e) =>
-                  update({ letterSpacing: Number.parseInt(e.target.value, 10) })
-                }
-                className="mt-2 w-full accent-amber-500"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
-            <div className="sm:col-span-5">
-              <span className="block text-xs font-medium text-zinc-300 mb-1.5">
-                Weight & Style
-              </span>
-              <div className="flex items-center gap-1.5">
-                <div className="grid grid-cols-3 flex-1 gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
-                  {(['normal', 'bold', 'black'] as CaptionFontWeight[]).map((weight) => (
+          {activeTextTab === 'caption' ? (
+            <div className="space-y-4" role="tabpanel" aria-label="Caption (0–3s Hook)">
+              <div className="space-y-3 rounded-md border border-zinc-800/80 bg-zinc-950/60 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-zinc-300">
+                    Still-Image Intro Source
+                  </span>
+                  <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
                     <button
-                      key={weight}
                       type="button"
-                      onClick={() => update({ fontWeight: weight })}
-                      className={`rounded py-1.5 text-xs font-medium capitalize transition-colors whitespace-nowrap ${
-                        resolvedStyle.fontWeight === weight
+                      onClick={() => update({ introMode: 'timestamp' })}
+                      className={`rounded px-2.5 py-1 text-[11px] font-medium ${
+                        config.introMode === 'timestamp'
                           ? 'bg-zinc-100 text-zinc-950'
                           : 'text-zinc-400 hover:text-zinc-100'
                       }`}
                     >
-                      {weight}
+                      Frame Timestamp
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => update({ introMode: 'image' })}
+                      className={`rounded px-2.5 py-1 text-[11px] font-medium ${
+                        config.introMode === 'image'
+                          ? 'bg-zinc-100 text-zinc-950'
+                          : 'text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      Custom Hook Image
+                    </button>
+                  </div>
                 </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  <div className="sm:col-span-7">
+                    <label
+                      htmlFor="studio-hook-text"
+                      className="block text-xs font-medium text-zinc-300 mb-1.5"
+                    >
+                      Opening Caption Text (3–8 words)
+                    </label>
+                    <input
+                      id="studio-hook-text"
+                      type="text"
+                      value={config.hookText}
+                      onChange={(e) => update({ hookText: e.target.value })}
+                      placeholder="Why raising $10M broke their product"
+                      className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+
+                  {config.introMode === 'timestamp' ? (
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="studio-hook-at"
+                        className="block text-xs font-medium text-zinc-300 mb-1.5"
+                      >
+                        hookAt Timestamp
+                      </label>
+                      <input
+                        id="studio-hook-at"
+                        type="text"
+                        value={config.hookAt}
+                        onChange={(e) => update({ hookAt: e.target.value })}
+                        placeholder="04:16"
+                        className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="studio-hook-image"
+                        className="block text-xs font-medium text-zinc-300 mb-1.5"
+                      >
+                        Custom hookImage
+                      </label>
+                      <select
+                        id="studio-hook-image"
+                        value={config.hookImageAssetId || ''}
+                        onChange={(e) => {
+                          const asset = hookImageAssets.find((a) => a.id === e.target.value);
+                          update({
+                            hookImageAssetId: asset?.id,
+                            hookImagePath: asset?.relativePath,
+                          });
+                        }}
+                        className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
+                      >
+                        <option value="">Select hook image...</option>
+                        {hookImageAssets.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({a.originalFilename})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <TextStyleEditor
+                idPrefix="hook"
+                value={resolvedHookStyle}
+                onChange={updateHookStyle}
+                actionButton={
+                  <button
+                    type="button"
+                    onClick={handleCopyHookToSubtitles}
+                    className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-zinc-100 whitespace-nowrap shrink-0"
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>Copy to Subtitles</span>
+                  </button>
+                }
+              />
+            </div>
+          ) : (
+            <div className="space-y-4" role="tabpanel" aria-label="Subtitles (3s+ Dialogue)">
+              <TextStyleEditor
+                idPrefix="sub"
+                value={resolvedSubStyle}
+                onChange={updateSubtitleStyle}
+                actionButton={
+                  <button
+                    type="button"
+                    onClick={handleCopySubtitlesToHook}
+                    className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-zinc-100 whitespace-nowrap shrink-0"
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>Copy to Caption</span>
+                  </button>
+                }
+              />
+
+              <div className="border-t border-zinc-800/80 pt-3">
                 <button
                   type="button"
-                  aria-pressed={resolvedStyle.fontItalic}
-                  onClick={() => update({ fontItalic: !resolvedStyle.fontItalic })}
-                  className={`rounded-md border px-3 py-1.5 text-xs font-semibold italic transition-colors whitespace-nowrap shrink-0 ${
-                    resolvedStyle.fontItalic
-                      ? 'border-amber-500 bg-amber-500 text-zinc-950'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
-                  }`}
+                  aria-expanded={srtExpanded}
+                  onClick={() => setSrtExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-300 hover:text-zinc-100"
                 >
-                  Italic
+                  <span>Edit Dialogue SRT</span>
+                  {srtExpanded ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
                 </button>
-              </div>
-            </div>
-
-            <div className="sm:col-span-7">
-              <span className="block text-xs font-medium text-zinc-300 mb-1.5">
-                Text Casing
-              </span>
-              <div className="grid grid-cols-3 gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
-                {(
-                  [
-                    { id: 'normal', label: 'As Typed' },
-                    { id: 'uppercase', label: 'UPPERCASE' },
-                    { id: 'lowercase', label: 'lowercase' },
-                  ] as Array<{ id: TextCaseMode; label: string }>
-                ).map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => update({ textCase: c.id })}
-                    className={`rounded py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                      resolvedStyle.textCase === c.id
-                        ? 'bg-zinc-100 text-zinc-950'
-                        : 'text-zinc-400 hover:text-zinc-100'
-                    }`}
-                  >
-                    {c.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
-            {/* Text Color */}
-            <div className="sm:col-span-6 space-y-2">
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor="studio-text-color-hex"
-                  className="text-xs font-medium text-zinc-300"
-                >
-                  Text Color
-                </label>
-                <div className="flex items-center gap-1.5">
-                  {TEXT_COLOR_SWATCHES.map((swatch) => (
-                    <button
-                      key={swatch.hex}
-                      type="button"
-                      title={swatch.label}
-                      aria-label={`Set text color ${swatch.label}`}
-                      onClick={() => update({ textColor: swatch.hex })}
-                      className={`h-5 w-5 rounded border transition-transform ${
-                        resolvedStyle.textColor.toUpperCase() === swatch.hex
-                          ? 'border-amber-400 scale-110'
-                          : 'border-zinc-700 hover:border-zinc-500'
-                      }`}
-                      style={{ backgroundColor: swatch.hex }}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <label htmlFor="studio-text-color-picker" className="sr-only">
-                  Caption text color picker
-                </label>
-                <input
-                  id="studio-text-color-picker"
-                  type="color"
-                  value={resolvedStyle.textColor}
-                  onChange={(e) => update({ textColor: e.target.value.toUpperCase() })}
-                  className="h-9 w-11 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
-                />
-                <input
-                  id="studio-text-color-hex"
-                  type="text"
-                  value={config.textColor ?? resolvedStyle.textColor}
-                  onChange={(e) => update({ textColor: e.target.value })}
-                  className="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Outline Color & Thickness */}
-            <div className="sm:col-span-6 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <label
-                  htmlFor="studio-outline-color-hex"
-                  className="font-medium text-zinc-300"
-                >
-                  Stroke / Outline
-                </label>
-                <span className="font-mono text-zinc-400 tabular-nums">
-                  {resolvedStyle.outlineWidth}px
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <label htmlFor="studio-outline-color-picker" className="sr-only">
-                  Caption outline color picker
-                </label>
-                <input
-                  id="studio-outline-color-picker"
-                  type="color"
-                  value={resolvedStyle.outlineColor}
-                  onChange={(e) => update({ outlineColor: e.target.value.toUpperCase() })}
-                  className="h-9 w-11 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
-                />
-                <input
-                  id="studio-outline-color-hex"
-                  type="text"
-                  value={config.outlineColor ?? resolvedStyle.outlineColor}
-                  onChange={(e) => update({ outlineColor: e.target.value })}
-                  className="w-24 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
-                />
-                <input
-                  aria-label="Outline stroke width"
-                  type="range"
-                  min={0}
-                  max={8}
-                  step={1}
-                  value={resolvedStyle.outlineWidth}
-                  onChange={(e) =>
-                    update({ outlineWidth: Number.parseInt(e.target.value, 10) })
-                  }
-                  className="flex-1 accent-amber-500"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Caption Backdrop Style */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
-            <div className="sm:col-span-5">
-              <span className="block text-xs font-medium text-zinc-300 mb-1.5">
-                Text Backdrop
-              </span>
-              <div className="grid grid-cols-3 gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
-                {(
-                  [
-                    { id: 'none', label: 'None' },
-                    { id: 'shadow', label: 'Shadow' },
-                    { id: 'box', label: 'Box' },
-                  ] as Array<{ id: CaptionBgStyle; label: string }>
-                ).map((mode) => (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    onClick={() => update({ captionBgStyle: mode.id })}
-                    className={`rounded py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                      resolvedStyle.captionBgStyle === mode.id
-                        ? 'bg-zinc-100 text-zinc-950'
-                        : 'text-zinc-400 hover:text-zinc-100'
-                    }`}
-                  >
-                    {mode.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {resolvedStyle.captionBgStyle === 'box' ? (
-              <div className="sm:col-span-7 flex items-center gap-2.5">
-                <label htmlFor="studio-caption-bg-color" className="sr-only">
-                  Caption box background color
-                </label>
-                <input
-                  id="studio-caption-bg-color"
-                  type="color"
-                  value={resolvedStyle.captionBgColor}
-                  onChange={(e) =>
-                    update({ captionBgColor: e.target.value.toUpperCase() })
-                  }
-                  className="h-9 w-11 cursor-pointer rounded border border-zinc-800 bg-zinc-950 p-0.5"
-                />
-                <div className="flex-1">
-                  <div className="flex justify-between text-xs text-zinc-400 mb-1">
-                    <label htmlFor="studio-caption-bg-opacity">Box Opacity</label>
-                    <span className="font-mono tabular-nums">
-                      {Math.round(resolvedStyle.captionBgOpacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    id="studio-caption-bg-opacity"
-                    type="range"
-                    min={0.15}
-                    max={1}
-                    step={0.05}
-                    value={resolvedStyle.captionBgOpacity}
-                    onChange={(e) =>
-                      update({ captionBgOpacity: Number.parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-amber-500"
+                {srtExpanded ? (
+                  <textarea
+                    aria-label="Dialogue subtitles SRT"
+                    rows={6}
+                    value={config.srtContent}
+                    onChange={(e) => update({ srtContent: e.target.value })}
+                    className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-200 focus:border-amber-500 focus:outline-none"
                   />
-                </div>
+                ) : null}
               </div>
-            ) : (
-              <div className="sm:col-span-7 text-xs text-zinc-500 pb-2">
-                {resolvedStyle.captionBgStyle === 'shadow'
-                  ? 'Renders sharp text stroke with a soft drop shadow.'
-                  : 'Clean text with stroke only — no background box or shadow.'}
-              </div>
-            )}
-          </div>
+            </div>
+          )}
         </section>
 
         <hr className="border-zinc-800" />
 
-        {/* 5. Text Positioning */}
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Text Positioning (Top & Bottom Background Only)
-              </h3>
-              <p className="text-xs text-zinc-400">
-                Captions stay strictly inside the top or bottom background band — never over the 16:9 video content.
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-medium text-zinc-400 whitespace-nowrap">
-                Intro Hook
-              </span>
-              <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
-                {(
-                  [
-                    { id: 'auto', label: 'Auto' },
-                    { id: 'top', label: 'Top BG' },
-                    { id: 'bottom', label: 'Bottom BG' },
-                  ] as Array<{ id: HookPosition; label: string }>
-                ).map((hp) => (
-                  <button
-                    key={hp.id}
-                    type="button"
-                    onClick={() => update({ hookPosition: hp.id })}
-                    className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                      resolvedStyle.hookPosition === hp.id
-                        ? 'bg-amber-500 text-zinc-950 font-semibold'
-                        : 'text-zinc-400 hover:text-zinc-100'
-                    }`}
-                  >
-                    {hp.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 items-start">
-            {/* Top / Bottom Background Anchor Grid (never overlaps 16:9 content) */}
-            <div className="sm:col-span-5">
-              <span className="block text-xs font-medium text-zinc-300 mb-1.5">
-                Caption Anchor Grid (Alignment={resolvedStyle.captionAlignment})
-              </span>
-              <div
-                data-testid="caption-alignment-grid"
-                className="space-y-2 rounded-md border border-zinc-800 bg-zinc-950 p-2"
-              >
-                <div>
-                  <span className="block text-[10px] font-mono text-zinc-500 mb-1">
-                    Top BG (above video)
-                  </span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {CAPTION_ALIGNMENT_GRID.filter((c) => c.band === 'top').map((cell) => {
-                      const active = resolvedStyle.captionAlignment === cell.alignment;
-                      return (
-                        <button
-                          key={cell.alignment}
-                          type="button"
-                          aria-label={cell.ariaLabel}
-                          aria-pressed={active}
-                          onClick={() => update({ captionAlignment: cell.alignment })}
-                          className={`rounded py-2 text-xs font-mono transition-colors ${
-                            active
-                              ? 'bg-amber-500 text-zinc-950 font-semibold'
-                              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-                          }`}
-                        >
-                          {cell.shortLabel}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-                <div className="flex items-center justify-center rounded border border-dashed border-zinc-800 bg-zinc-900/40 py-1.5 text-[10px] font-mono text-zinc-500">
-                  16:9 Video Content (No Captions)
-                </div>
-                <div>
-                  <span className="block text-[10px] font-mono text-zinc-500 mb-1">
-                    Bottom BG (below video)
-                  </span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {CAPTION_ALIGNMENT_GRID.filter((c) => c.band === 'bottom').map((cell) => {
-                      const active = resolvedStyle.captionAlignment === cell.alignment;
-                      return (
-                        <button
-                          key={cell.alignment}
-                          type="button"
-                          aria-label={cell.ariaLabel}
-                          aria-pressed={active}
-                          onClick={() => update({ captionAlignment: cell.alignment })}
-                          className={`rounded py-2 text-xs font-mono transition-colors ${
-                            active
-                              ? 'bg-amber-500 text-zinc-950 font-semibold'
-                              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-                          }`}
-                        >
-                          {cell.shortLabel}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Safe Zone Presets + Vertical/Horizontal Margin Sliders */}
-            <div className="sm:col-span-7 space-y-3">
-              <div>
-                <span className="block text-xs font-medium text-zinc-300 mb-1.5">
-                  Background Band Presets
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {TEXT_POSITION_PRESETS.map((preset) => {
-                    const active =
-                      resolvedStyle.captionAlignment === preset.alignment &&
-                      Math.abs(resolvedStyle.captionMarginTop - preset.marginV) <= 20;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() =>
-                          update({
-                            captionAlignment: preset.alignment,
-                            captionMarginTop: preset.marginV,
-                            captionMarginX: preset.marginX,
-                          })
-                        }
-                        className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          active
-                            ? 'border-amber-500 bg-amber-500/15 text-amber-300'
-                            : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <div className="flex justify-between text-xs text-zinc-300 mb-1">
-                  <label htmlFor="studio-caption-margin">
-                    {resolvedStyle.captionAlignment >= 7
-                      ? 'Top BG Edge Margin'
-                      : 'Bottom BG Edge Margin'}
-                  </label>
-                  <span className="font-mono text-zinc-400 tabular-nums">
-                    {resolvedStyle.captionMarginTop}px / {getMaxBgCaptionMargin(resolvedStyle.fontSize)}px max
-                  </span>
-                </div>
-                <input
-                  id="studio-caption-margin"
-                  type="range"
-                  min={24}
-                  max={getMaxBgCaptionMargin(resolvedStyle.fontSize)}
-                  step={10}
-                  value={resolvedStyle.captionMarginTop}
-                  onChange={(e) =>
-                    update({
-                      captionMarginTop: Number.parseInt(e.target.value, 10),
-                    })
-                  }
-                  className="w-full accent-amber-500"
-                />
-                <p className="mt-1 text-[11px] text-zinc-500">
-                  Clamped inside the top or bottom background band so captions never cover the video.
-                </p>
-              </div>
-
-              <div>
-                <div className="flex justify-between text-xs text-zinc-300 mb-1">
-                  <label htmlFor="studio-caption-margin-x">
-                    Horizontal Safe Inset (L/R)
-                  </label>
-                  <span className="font-mono text-zinc-400 tabular-nums">
-                    {resolvedStyle.captionMarginX}px
-                  </span>
-                </div>
-                <input
-                  id="studio-caption-margin-x"
-                  type="range"
-                  min={16}
-                  max={260}
-                  step={8}
-                  value={resolvedStyle.captionMarginX}
-                  onChange={(e) =>
-                    update({
-                      captionMarginX: Number.parseInt(e.target.value, 10),
-                    })
-                  }
-                  className="w-full accent-amber-500"
-                />
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <hr className="border-zinc-800" />
-
-        {/* 4. Brand & Logo Assets (--logo & repeatable --overlay) */}
+        {/* 3. Brand & Overlays */}
         <section className="space-y-4">
           <h3 className="text-sm font-semibold text-zinc-100">
-            Brand & Logo Assets
+            Brand & Overlays
           </h3>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
@@ -1148,7 +782,7 @@ export function ShortBuilderTab({
                 className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>Add Timed Logo / Overlay</span>
+                <span>Add Timed Overlay</span>
               </button>
             </div>
 
@@ -1237,7 +871,7 @@ export function ShortBuilderTab({
 
         <hr className="border-zinc-800" />
 
-        {/* 5. Optional BGM (--bgm & --bgm-db) */}
+        {/* 4. Background Music */}
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-12 items-end">
           <div className="sm:col-span-7">
             <label
@@ -1313,13 +947,25 @@ export function ShortBuilderTab({
 
       {/* Right Panel: Preview Before Render & Render Action */}
       <div className="xl:col-span-5 xl:sticky xl:top-20 space-y-4 rounded-lg border border-zinc-800 bg-zinc-900/40 p-5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-zinc-100">
             Preview Before Render
           </h3>
-          <span className="font-mono text-[11px] text-zinc-400">
-            {config.quality === '2k' ? '1440×2560' : '1080×1920'}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono text-[11px] text-zinc-400">
+              {config.quality === '2k' ? '1440×2560' : '1080×1920'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setThumbnailModalOpen(true)}
+              aria-label="Expand preview"
+              data-testid="studio-expand-preview-btn"
+              className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100 whitespace-nowrap shrink-0"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>Expand</span>
+            </button>
+          </div>
         </div>
 
         <PhonePreview
@@ -1329,10 +975,10 @@ export function ShortBuilderTab({
           previewTitle={config.youtubeTitle || project.title}
           channelName={`@${project.slug.replace(/-/g, '')}`}
           allAssets={allAssets}
-          onExpandThumbnail={() => setThumbnailModalOpen(true)}
+          requestedPhase={requestedPhase}
         />
 
-        {/* Preview Still Thumbnail Picker */}
+        {/* Preview Still Thumbnail Picker (no duplicate Expand/Preview button) */}
         <div className="rounded-md border border-zinc-800 bg-zinc-950/80 p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <label
@@ -1359,14 +1005,6 @@ export function ShortBuilderTab({
                 <Upload className="h-3 w-3" />
                 <span>Upload Still</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setThumbnailModalOpen(true)}
-                className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100 whitespace-nowrap shrink-0"
-              >
-                <Maximize2 className="h-3 w-3" />
-                <span>Preview</span>
-              </button>
             </div>
           </div>
           <select
@@ -1376,7 +1014,11 @@ export function ShortBuilderTab({
             className="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none"
           >
             <option value="auto">
-              Auto ({config.introMode === 'image' && hookAsset ? hookAsset.name : selectedSource?.filename || 'Project thumbnail'})
+              Auto (
+              {config.introMode === 'image' && hookAsset
+                ? hookAsset.name
+                : selectedSource?.filename || 'Project thumbnail'}
+              )
             </option>
             {customThumbnailUrl ? (
               <option value="custom">Uploaded custom still image</option>
@@ -1430,7 +1072,8 @@ export function ShortBuilderTab({
           </span>
         </button>
 
-        {isStartingRender && (!activeJob || activeJob.status === 'completed' || activeJob.status === 'failed') ? (
+        {isStartingRender &&
+        (!activeJob || activeJob.status === 'completed' || activeJob.status === 'failed') ? (
           <ProcessProgressBar
             compact
             label="Queuing 9:16 Short render"
@@ -1440,13 +1083,10 @@ export function ShortBuilderTab({
           />
         ) : null}
 
-        {/* Render Progress & Collapsible Status Log Drawer */}
         {activeJob ? (
           <div className="rounded-md border border-zinc-800 bg-zinc-950 p-3 space-y-2.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-zinc-200 truncate">
-                {activeJob.stage}
-              </span>
+              <span className="font-medium text-zinc-200 truncate">{activeJob.stage}</span>
               <span className="font-mono text-zinc-400 tabular-nums shrink-0 ml-2">
                 {activeJob.progress}%
               </span>
@@ -1522,12 +1162,8 @@ export function ShortBuilderTab({
         pathLabel={`${project.slug}/output/`}
         durationLabel={config.range}
         hookText={config.hookText}
-        hookPosition={
-          resolvedStyle.hookPosition === 'bottom' ||
-          (resolvedStyle.hookPosition === 'auto' && resolvedStyle.captionAlignment <= 3)
-            ? 'bottom'
-            : 'top'
-        }
+        hookPosition={resolvedHookStyle.alignment <= 3 ? 'bottom' : 'top'}
+        hookStyle={resolvedHookStyle}
         channelLogoUrl={logoAsset?.previewUrl}
         channelName={`@${project.slug.replace(/-/g, '')}`}
       />

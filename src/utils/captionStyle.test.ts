@@ -12,6 +12,8 @@ import {
   getVerticalZoneFromAss,
   hexToAssColor,
   resolveCaptionStyle,
+  resolveHookStyle,
+  resolveSubtitleStyle,
 } from './captionStyle';
 
 test('STUDIO_FONT_CATALOG includes wide range of creator fonts across all categories', () => {
@@ -22,6 +24,7 @@ test('STUDIO_FONT_CATALOG includes wide range of creator fonts across all catego
     new Set(['Impact & Display', 'Modern Sans', 'Editorial Serif', 'Monospace'])
   );
   assert.ok(CAPTION_STYLE_PRESETS.length >= 4);
+  assert.ok(CAPTION_STYLE_PRESETS.every((p) => typeof p.style.font === 'string'));
 });
 
 test('resolveCaptionStyle locks captions strictly inside top or bottom background bands', () => {
@@ -62,6 +65,40 @@ test('resolveCaptionStyle locks captions strictly inside top or bottom backgroun
   const highMargin = resolveCaptionStyle({ fontSize: 64, captionMarginTop: 900 });
   assert.equal(highMargin.captionMarginTop, getMaxBgCaptionMargin(64));
   assert.ok(highMargin.captionMarginTop <= 460);
+});
+
+test('resolveHookStyle and resolveSubtitleStyle stay independent and BG-band clamped', () => {
+  const config = {
+    font: 'JetBrains Mono',
+    fontSize: 52,
+    textColor: '#34D399',
+    captionAlignment: 2 as const,
+    captionMarginTop: 180,
+    hookStyle: {
+      font: 'Anton',
+      fontSize: 78,
+      textColor: '#FACC15',
+      textCase: 'uppercase' as const,
+      bgStyle: 'shadow' as const,
+      alignment: 5 as const, // legacy middle must clamp to Top BG (8)
+      marginV: 900,
+    },
+  };
+
+  const sub = resolveSubtitleStyle(config);
+  const hook = resolveHookStyle(config);
+
+  assert.equal(sub.font, 'JetBrains Mono');
+  assert.equal(sub.textColor, '#34D399');
+  assert.equal(sub.alignment, 2);
+  assert.equal(sub.marginV, 180);
+
+  assert.equal(hook.font, 'Anton');
+  assert.equal(hook.textColor, '#FACC15');
+  assert.equal(hook.textCase, 'uppercase');
+  assert.equal(hook.bgStyle, 'shadow');
+  assert.equal(hook.alignment, 8); // clamped out of video center
+  assert.equal(hook.marginV, getMaxBgCaptionMargin(78));
 });
 
 test('hexToAssColor formats ASS BBGGRR color with inverted alpha byte', () => {

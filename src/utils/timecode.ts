@@ -311,6 +311,9 @@ export function buildCliPreviewCommand(projectSlug: string, config: RenderConfig
   args.push(`--caption-align ${config.captionAlignment ?? 8}`);
   args.push(`--caption-margin-top ${config.captionMarginTop}`);
   args.push(`--caption-margin-x ${config.captionMarginX ?? 48}`);
+  if (config.hookStyle && Object.keys(config.hookStyle).length > 0) {
+    args.push(`--hook-style-json '${JSON.stringify(config.hookStyle)}'`);
+  }
 
   if (config.logoPath) {
     args.push(

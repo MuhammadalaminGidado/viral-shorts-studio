@@ -1,9 +1,8 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import {
   Bookmark,
   Heart,
   Layers,
-  Maximize2,
   MessageCircle,
   Share2,
 } from 'lucide-react';
@@ -13,7 +12,9 @@ import {
   getHorizontalAlignFromAss,
   getVerticalZoneFromAss,
   hexWithAlphaRgba,
-  resolveCaptionStyle,
+  resolveHookStyle,
+  resolveSubtitleStyle,
+  type ResolvedTextStyle,
 } from '../utils/captionStyle';
 import {
   INTRO_STILL_DURATION_SECONDS,
@@ -30,7 +31,7 @@ interface PhonePreviewProps {
   previewTitle?: string;
   channelName?: string;
   allAssets: AssetItem[];
-  onExpandThumbnail?: () => void;
+  requestedPhase?: { phase: 'thumbnail' | 'intro' | 'clip'; nonce: number };
 }
 
 function logoPositionClass(pos: LogoPosition): string {
@@ -81,13 +82,26 @@ export function PhonePreview({
   previewTitle,
   channelName = '@channel',
   allAssets,
-  onExpandThumbnail,
+  requestedPhase,
 }: PhonePreviewProps) {
   const clipDuration = Math.max(15, parseRangeToDuration(config.range));
   const totalDuration = INTRO_STILL_DURATION_SECONDS + clipDuration;
   const [viewMode, setViewMode] = useState<'thumbnail' | 'timeline'>('thumbnail');
   const [showShortsOverlay, setShowShortsOverlay] = useState<boolean>(true);
   const [previewTime, setPreviewTime] = useState<number>(4.5);
+
+  useEffect(() => {
+    if (!requestedPhase) return;
+    if (requestedPhase.phase === 'thumbnail') {
+      setViewMode('thumbnail');
+    } else if (requestedPhase.phase === 'intro') {
+      setViewMode('timeline');
+      setPreviewTime(1.2);
+    } else {
+      setViewMode('timeline');
+      setPreviewTime((prev) => (prev < INTRO_STILL_DURATION_SECONDS ? 4.5 : prev));
+    }
+  }, [requestedPhase]);
 
   const clampedTime = Math.min(totalDuration, Math.max(0, previewTime));
   const isIntroPhase = clampedTime < INTRO_STILL_DURATION_SECONDS;
@@ -109,97 +123,82 @@ export function PhonePreview({
     (ov) => clampedTime >= ov.start && clampedTime <= ov.end
   );
 
-  const style = resolveCaptionStyle(config);
+  const subtitleStyle = resolveSubtitleStyle(config);
+  const hookStyle = resolveHookStyle(config);
 
   // Scale canvas dimensions proportionally (preview frame is 270px wide = 1/4 of 1080px)
   const previewScale = 270 / 1080;
-  const edgeMarginPx = Math.round(style.captionMarginTop * previewScale);
-  const horizMarginPx = Math.max(6, Math.round(style.captionMarginX * previewScale));
-  const captionFontPx = Math.max(10, Math.round(style.fontSize * previewScale * 0.95));
-  const outlinePreviewPx = Math.round(style.outlineWidth * previewScale * 1.4);
-  const letterSpacingPx = Number((style.letterSpacing * previewScale).toFixed(2));
+  const maxBandMarginPx = 112; // Keeps text inside 164px (34.17%) BG band on 480px preview height
   const logoWidthPx = Math.max(24, Math.round(config.logoWidth * previewScale));
 
-  const horizAlign = getHorizontalAlignFromAss(style.captionAlignment);
-  const vertZone =
-    getVerticalZoneFromAss(style.captionAlignment) === 'bottom' ? 'bottom' : 'top';
-  const maxBandMarginPx = 112; // Keeps text inside 164px (34.17%) BG band on 480px preview height
-  const safeEdgeMarginPx = Math.min(maxBandMarginPx, Math.max(8, edgeMarginPx));
-
-  const captionContainerStyle: CSSProperties = {
-    left: `${horizMarginPx}px`,
-    right: `${horizMarginPx}px`,
-    height: '34.17%',
-    overflow: 'hidden',
-    display: 'flex',
-    justifyContent:
-      horizAlign === 'left'
-        ? 'flex-start'
-        : horizAlign === 'right'
-          ? 'flex-end'
-          : 'center',
-    textAlign: horizAlign,
-    ...(vertZone === 'top'
-      ? { top: 0, alignItems: 'flex-start', paddingTop: `${safeEdgeMarginPx}px` }
-      : { bottom: 0, alignItems: 'flex-end', paddingBottom: `${safeEdgeMarginPx}px` }),
+  const buildTextCss = (s: ResolvedTextStyle, minFontPx: number): CSSProperties => {
+    const fontPx = Math.max(minFontPx, Math.round(s.fontSize * previewScale * 0.95));
+    const outlinePx = Math.round(s.outlineWidth * previewScale * 1.4);
+    const letterSpacingPx = Number((s.letterSpacing * previewScale).toFixed(2));
+    return {
+      fontFamily: s.cssFontFamily,
+      fontSize: `${fontPx}px`,
+      fontWeight: s.fontWeight === 'black' ? 900 : s.fontWeight === 'bold' ? 700 : 500,
+      fontStyle: s.fontItalic ? 'italic' : 'normal',
+      color: s.textColor,
+      letterSpacing: `${letterSpacingPx}px`,
+      lineHeight: 1.2,
+      textShadow:
+        s.bgStyle === 'box'
+          ? 'none'
+          : buildOutlineTextShadow(
+              s.outlineColor,
+              outlinePx,
+              s.bgStyle === 'shadow'
+            ),
+      backgroundColor:
+        s.bgStyle === 'box'
+          ? hexWithAlphaRgba(s.bgColor, s.bgOpacity)
+          : 'transparent',
+    };
   };
 
-  const captionTextStyle: CSSProperties = {
-    fontFamily: style.cssFontFamily,
-    fontSize: `${captionFontPx}px`,
-    fontWeight:
-      style.fontWeight === 'black' ? 900 : style.fontWeight === 'bold' ? 700 : 500,
-    fontStyle: style.fontItalic ? 'italic' : 'normal',
-    color: style.textColor,
-    letterSpacing: `${letterSpacingPx}px`,
-    lineHeight: 1.2,
-    textShadow:
-      style.captionBgStyle === 'box'
-        ? 'none'
-        : buildOutlineTextShadow(
-            style.outlineColor,
-            outlinePreviewPx,
-            style.captionBgStyle === 'shadow'
-          ),
-    backgroundColor:
-      style.captionBgStyle === 'box'
-        ? hexWithAlphaRgba(style.captionBgColor, style.captionBgOpacity)
-        : 'transparent',
+  const buildContainerCss = (
+    s: ResolvedTextStyle,
+    options?: { minEdge?: number; maxEdge?: number }
+  ): CSSProperties => {
+    const horizAlign = getHorizontalAlignFromAss(s.alignment);
+    const vertZone = getVerticalZoneFromAss(s.alignment) === 'bottom' ? 'bottom' : 'top';
+    const horizMarginPx = Math.max(6, Math.round(s.marginX * previewScale));
+    const rawEdgePx = Math.round(s.marginV * previewScale);
+    const minEdge = options?.minEdge ?? 8;
+    const maxEdge = options?.maxEdge ?? maxBandMarginPx;
+    const safeEdgePx = Math.min(maxEdge, Math.max(minEdge, rawEdgePx));
+
+    return {
+      left: `${horizMarginPx}px`,
+      right: `${horizMarginPx}px`,
+      height: '34.17%',
+      overflow: 'hidden',
+      display: 'flex',
+      justifyContent:
+        horizAlign === 'left'
+          ? 'flex-start'
+          : horizAlign === 'right'
+            ? 'flex-end'
+            : 'center',
+      textAlign: horizAlign,
+      ...(vertZone === 'top'
+        ? { top: 0, alignItems: 'flex-start', paddingTop: `${safeEdgePx}px` }
+        : { bottom: 0, alignItems: 'flex-end', paddingBottom: `${safeEdgePx}px` }),
+    };
   };
 
-  const introVertZone: 'top' | 'bottom' =
-    style.hookPosition === 'auto'
-      ? vertZone
-      : style.hookPosition === 'bottom'
-        ? 'bottom'
-        : 'top';
-  const introAlignItems =
-    style.hookPosition === 'auto'
-      ? horizAlign === 'left'
-        ? 'flex-start'
-        : horizAlign === 'right'
-          ? 'flex-end'
-          : 'center'
-      : 'center';
-  const introContainerStyle: CSSProperties = {
-    left: `${horizMarginPx}px`,
-    right: `${horizMarginPx}px`,
-    height: '34.17%',
-    overflow: 'hidden',
-    alignItems: introAlignItems,
-    justifyContent: introVertZone === 'top' ? 'flex-start' : 'flex-end',
-    textAlign: style.hookPosition === 'auto' ? horizAlign : 'center',
-    ...(introVertZone === 'top'
-      ? { top: 0, paddingTop: `${Math.max(16, Math.min(84, safeEdgeMarginPx))}px` }
-      : {
-          bottom: 0,
-          paddingBottom: `${
-            viewMode === 'thumbnail' && showShortsOverlay
-              ? Math.max(84, Math.min(108, safeEdgeMarginPx))
-              : Math.max(24, Math.min(88, safeEdgeMarginPx))
-          }px`,
-        }),
-  };
+  const captionContainerStyle = buildContainerCss(subtitleStyle);
+  const captionTextStyle = buildTextCss(subtitleStyle, 10);
+
+  const hookVertZone =
+    getVerticalZoneFromAss(hookStyle.alignment) === 'bottom' ? 'bottom' : 'top';
+  const introContainerStyle = buildContainerCss(hookStyle, {
+    minEdge: hookVertZone === 'bottom' && viewMode === 'thumbnail' && showShortsOverlay ? 84 : 16,
+    maxEdge: hookVertZone === 'bottom' && viewMode === 'thumbnail' && showShortsOverlay ? 108 : 88,
+  });
+  const introTextStyle = buildTextCss(hookStyle, 13);
 
   const effectiveSourceThumb = thumbnailOverrideUrl || sourceThumbnailUrl;
   const introSrc =
@@ -210,11 +209,11 @@ export function PhonePreview({
   const thumbnailSrc = introSrc;
 
   const rawCaptionText =
-    activeCue?.text || cues[0]?.text || 'Caption Position Preview';
-  const renderedCaptionText = applyTextCase(rawCaptionText, style.textCase);
+    activeCue?.text || cues[0]?.text || 'Subtitle Position Preview';
+  const renderedCaptionText = applyTextCase(rawCaptionText, subtitleStyle.textCase);
   const renderedHookText = applyTextCase(
     config.hookText || 'Opening Hook Caption',
-    style.textCase
+    hookStyle.textCase
   );
   const displayTitle = (previewTitle || config.youtubeTitle || 'Untitled Short').trim();
 
@@ -282,17 +281,6 @@ export function PhonePreview({
             <span className="font-mono text-[10px] text-zinc-500 tabular-nums truncate">
               Still · {clipDuration}s clip
             </span>
-            {onExpandThumbnail ? (
-              <button
-                type="button"
-                onClick={onExpandThumbnail}
-                aria-label="Open full-size thumbnail preview"
-                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100 whitespace-nowrap shrink-0"
-              >
-                <Maximize2 className="h-3 w-3" />
-                <span>Expand</span>
-              </button>
-            ) : null}
           </div>
         ) : (
           <div className="flex items-center gap-2">
@@ -312,17 +300,6 @@ export function PhonePreview({
             <span className="font-mono text-[11px] text-zinc-300 tabular-nums w-11 text-right shrink-0">
               {clampedTime.toFixed(1)}s
             </span>
-            {onExpandThumbnail ? (
-              <button
-                type="button"
-                onClick={onExpandThumbnail}
-                aria-label="Open full-size thumbnail preview"
-                title="Open full-size still thumbnail preview"
-                className="rounded-md border border-zinc-800 bg-zinc-950 p-1 text-zinc-400 transition-colors hover:border-zinc-600 hover:text-zinc-100 shrink-0"
-              >
-                <Maximize2 className="h-3 w-3" />
-              </button>
-            ) : null}
           </div>
         )}
       </div>
@@ -366,19 +343,17 @@ export function PhonePreview({
             />
             <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/10 to-black/80" />
 
-            {/* Styled hook caption preview */}
+            {/* Styled hook caption preview (independent hookStyle) */}
             {config.hookText?.trim() ? (
               <div
                 data-testid="preview-thumbnail-hook"
-                className="absolute z-20 flex flex-col pointer-events-none"
+                data-alignment={hookStyle.alignment}
+                className="absolute z-20 pointer-events-none"
                 style={introContainerStyle}
               >
                 <div
-                  className="inline-block rounded px-2.5 py-1.5"
-                  style={{
-                    ...captionTextStyle,
-                    fontSize: `${Math.max(13, captionFontPx)}px`,
-                  }}
+                  className="inline-block rounded px-2.5 py-1.5 max-w-full break-words"
+                  style={introTextStyle}
                 >
                   {renderedHookText}
                 </div>
@@ -433,29 +408,29 @@ export function PhonePreview({
             <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/30 to-black/70" />
             <div
               data-testid="preview-intro-hook"
-              className="absolute z-20 flex flex-col"
+              data-alignment={hookStyle.alignment}
+              className="absolute z-20 pointer-events-none"
               style={introContainerStyle}
             >
-              <div
-                className="inline-block rounded px-2.5 py-1.5"
-                style={{
-                  ...captionTextStyle,
-                  fontSize: `${Math.max(13, captionFontPx)}px`,
-                }}
-              >
-                {renderedHookText}
+              <div className="max-w-full">
+                <div
+                  className="inline-block rounded px-2.5 py-1.5 max-w-full break-words"
+                  style={introTextStyle}
+                >
+                  {renderedHookText}
+                </div>
+                <p className="mt-1.5 font-mono text-[10px] text-zinc-300 drop-shadow">
+                  Still Intro · Tension Riser + Bass Hit
+                </p>
               </div>
-              <p className="mt-1.5 font-mono text-[10px] text-zinc-300 drop-shadow">
-                Still Intro · Tension Riser + Bass Hit
-              </p>
             </div>
           </div>
         ) : (
           <>
-            {/* Positioned Captions (9-point ASS alignment + margins) */}
+            {/* Positioned Subtitles (independent subtitleStyle in Top/Bottom BG bands) */}
             <div
               data-testid="preview-caption-layer"
-              data-alignment={style.captionAlignment}
+              data-alignment={subtitleStyle.alignment}
               className="absolute z-20 flex pointer-events-none"
               style={captionContainerStyle}
             >

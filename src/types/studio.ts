@@ -15,6 +15,24 @@ export type TextCaseMode = 'normal' | 'uppercase' | 'lowercase';
 export type CaptionBgStyle = 'none' | 'shadow' | 'box';
 export type HookPosition = 'auto' | 'top' | 'center' | 'bottom';
 
+export interface TextStyleConfig {
+  font: string;
+  fontSize: number;
+  fontWeight: CaptionFontWeight;
+  fontItalic: boolean;
+  textCase: TextCaseMode;
+  textColor: string;
+  outlineColor: string;
+  outlineWidth: number;
+  bgStyle: CaptionBgStyle;
+  bgColor: string;
+  bgOpacity: number;
+  letterSpacing: number;
+  alignment: CaptionAlignment;
+  marginV: number;
+  marginX: number;
+}
+
 export type AssetCategory = 'logo' | 'overlay' | 'bgImage' | 'hookImage' | 'bgm';
 export type AssetScope = 'project' | 'shared';
 
@@ -134,6 +152,8 @@ export interface RenderConfig {
   captionAlignment?: CaptionAlignment;
   captionMarginX?: number;
   hookPosition?: HookPosition;
+  /** Independent style & BG-band placement for the 0-3s opening hook caption */
+  hookStyle?: Partial<TextStyleConfig>;
   srtContent: string;
   logoAssetId?: string;
   logoPath?: string;

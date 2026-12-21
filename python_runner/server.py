@@ -728,6 +728,7 @@ class RenderConfigReq(BaseModel):
     captionAlignment: int = 8
     captionMarginX: int = 48
     hookPosition: Literal["auto", "top", "center", "bottom"] = "top"
+    hookStyle: dict[str, Any] | None = None
     srtContent: str = ""
     logoAssetId: str | None = None
     logoPath: str | None = None
@@ -1351,6 +1352,8 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
         cmd.append("--italic")
     if req.hookText:
         cmd.extend(["--hook-text", req.hookText])
+    if req.hookStyle:
+        cmd.extend(["--hook-style-json", json.dumps(req.hookStyle)])
     if req.introMode == "image":
         hook_img = resolve_asset_file(pdir, req.hookImagePath or req.hookImageAssetId)
         if hook_img:

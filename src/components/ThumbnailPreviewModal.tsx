@@ -9,6 +9,13 @@ import {
   Share2,
   X,
 } from 'lucide-react';
+import {
+  applyTextCase,
+  getHorizontalAlignFromAss,
+  getVerticalZoneFromAss,
+  hexWithAlphaRgba,
+  type ResolvedTextStyle,
+} from '../utils/captionStyle';
 import { MediaFallbackImage } from './MediaFallbackImage';
 
 export type ThumbnailAspect = '16:9' | '9:16';
@@ -26,6 +33,7 @@ export interface ThumbnailPreviewModalProps {
   durationLabel?: string;
   hookText?: string;
   hookPosition?: 'top' | 'bottom';
+  hookStyle?: ResolvedTextStyle;
   channelLogoUrl?: string;
   channelName?: string;
   actions?: ReactNode;
@@ -44,6 +52,7 @@ export function ThumbnailPreviewModal({
   durationLabel,
   hookText,
   hookPosition = 'top',
+  hookStyle,
   channelLogoUrl,
   channelName = '@channel',
   actions,
@@ -202,17 +211,69 @@ export function ThumbnailPreviewModal({
             ) : null}
 
             {/* Optional Hook Caption positioned in Top or Bottom BG band (never over center content) */}
-            {isVertical && hookText ? (
-              <div
-                className={`pointer-events-none absolute inset-x-4 flex justify-center ${
-                  hookPosition === 'bottom' ? 'bottom-24' : 'top-11'
-                }`}
-              >
-                <div className="rounded bg-black/70 px-3 py-1.5 text-center text-sm font-extrabold uppercase tracking-wide text-white shadow-lg">
-                  {hookText}
+            {isVertical && hookText ? (() => {
+              const zone = hookStyle
+                ? getVerticalZoneFromAss(hookStyle.alignment) === 'bottom'
+                  ? 'bottom'
+                  : 'top'
+                : hookPosition;
+              const align = hookStyle ? getHorizontalAlignFromAss(hookStyle.alignment) : 'center';
+              const justifyClass =
+                align === 'left'
+                  ? 'justify-start'
+                  : align === 'right'
+                    ? 'justify-end'
+                    : 'justify-center';
+              const renderedText = hookStyle
+                ? applyTextCase(hookText, hookStyle.textCase)
+                : hookText;
+              return (
+                <div
+                  className={`pointer-events-none absolute inset-x-4 flex ${justifyClass} ${
+                    zone === 'bottom' ? 'bottom-24' : 'top-11'
+                  }`}
+                >
+                  <div
+                    className="max-w-full rounded px-3 py-1.5 break-words shadow-lg"
+                    style={
+                      hookStyle
+                        ? {
+                            fontFamily: hookStyle.cssFontFamily,
+                            fontSize: `${Math.max(14, Math.round(hookStyle.fontSize * (300 / 1080)))}px`,
+                            fontWeight:
+                              hookStyle.fontWeight === 'black'
+                                ? 900
+                                : hookStyle.fontWeight === 'bold'
+                                  ? 700
+                                  : 500,
+                            fontStyle: hookStyle.fontItalic ? 'italic' : 'normal',
+                            color: hookStyle.textColor,
+                            letterSpacing: `${(hookStyle.letterSpacing * (300 / 1080)).toFixed(2)}px`,
+                            textAlign: align,
+                            backgroundColor:
+                              hookStyle.bgStyle === 'box'
+                                ? hexWithAlphaRgba(hookStyle.bgColor, hookStyle.bgOpacity)
+                                : 'transparent',
+                            textShadow:
+                              hookStyle.bgStyle === 'shadow'
+                                ? `0 2px 6px rgba(0,0,0,0.92), 0 0 ${Math.max(1, Math.round(hookStyle.outlineWidth * 0.6))}px ${hookStyle.outlineColor}`
+                                : 'none',
+                          }
+                        : {
+                            backgroundColor: 'rgba(0,0,0,0.7)',
+                            color: '#FFFFFF',
+                            textAlign: align,
+                            fontWeight: 800,
+                            textTransform: 'uppercase',
+                            fontSize: '14px',
+                          }
+                    }
+                  >
+                    {renderedText}
+                  </div>
                 </div>
-              </div>
-            ) : null}
+              );
+            })() : null}
 
             {/* Duration stamp */}
             {durationLabel ? (

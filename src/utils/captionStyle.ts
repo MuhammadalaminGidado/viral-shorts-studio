@@ -5,6 +5,7 @@ import type {
   HookPosition,
   RenderConfig,
   TextCaseMode,
+  TextStyleConfig,
 } from '../types/studio';
 
 export interface StudioFontOption {
@@ -57,14 +58,14 @@ export const TEXT_COLOR_SWATCHES: Array<{ label: string; hex: string }> = [
 export interface CaptionStylePreset {
   id: string;
   label: string;
-  patch: Partial<RenderConfig>;
+  style: Partial<TextStyleConfig>;
 }
 
 export const CAPTION_STYLE_PRESETS: CaptionStylePreset[] = [
   {
     id: 'creator-bold',
     label: 'Creator Bold',
-    patch: {
+    style: {
       font: 'Montserrat',
       fontSize: 64,
       fontWeight: 'black',
@@ -73,14 +74,14 @@ export const CAPTION_STYLE_PRESETS: CaptionStylePreset[] = [
       textColor: '#FFFFFF',
       outlineColor: '#000000',
       outlineWidth: 4,
-      captionBgStyle: 'shadow',
+      bgStyle: 'shadow',
       letterSpacing: 1,
     },
   },
   {
     id: 'hormozi-gold',
     label: 'Viral Gold',
-    patch: {
+    style: {
       font: 'Anton',
       fontSize: 72,
       fontWeight: 'bold',
@@ -89,14 +90,14 @@ export const CAPTION_STYLE_PRESETS: CaptionStylePreset[] = [
       textColor: '#FACC15',
       outlineColor: '#000000',
       outlineWidth: 5,
-      captionBgStyle: 'shadow',
+      bgStyle: 'shadow',
       letterSpacing: 1,
     },
   },
   {
     id: 'boxed-clean',
     label: 'Clean Pill',
-    patch: {
+    style: {
       font: 'Plus Jakarta Sans',
       fontSize: 58,
       fontWeight: 'bold',
@@ -105,16 +106,16 @@ export const CAPTION_STYLE_PRESETS: CaptionStylePreset[] = [
       textColor: '#FFFFFF',
       outlineColor: '#000000',
       outlineWidth: 1,
-      captionBgStyle: 'box',
-      captionBgColor: '#09090B',
-      captionBgOpacity: 0.72,
+      bgStyle: 'box',
+      bgColor: '#09090B',
+      bgOpacity: 0.72,
       letterSpacing: 0,
     },
   },
   {
     id: 'editorial-serif',
     label: 'Editorial',
-    patch: {
+    style: {
       font: 'Playfair Display',
       fontSize: 60,
       fontWeight: 'bold',
@@ -123,14 +124,14 @@ export const CAPTION_STYLE_PRESETS: CaptionStylePreset[] = [
       textColor: '#FEF3C7',
       outlineColor: '#09090B',
       outlineWidth: 2,
-      captionBgStyle: 'shadow',
+      bgStyle: 'shadow',
       letterSpacing: 0,
     },
   },
   {
     id: 'tech-mono',
     label: 'Tech Mono',
-    patch: {
+    style: {
       font: 'JetBrains Mono',
       fontSize: 52,
       fontWeight: 'bold',
@@ -139,9 +140,9 @@ export const CAPTION_STYLE_PRESETS: CaptionStylePreset[] = [
       textColor: '#34D399',
       outlineColor: '#000000',
       outlineWidth: 3,
-      captionBgStyle: 'box',
-      captionBgColor: '#09090B',
-      captionBgOpacity: 0.8,
+      bgStyle: 'box',
+      bgColor: '#09090B',
+      bgOpacity: 0.8,
       letterSpacing: 1,
     },
   },
@@ -197,6 +198,10 @@ export const CAPTION_ALIGNMENT_GRID: Array<{
   { alignment: 3, shortLabel: 'BR', ariaLabel: 'Bottom Right', band: 'bottom' },
 ];
 
+export interface ResolvedTextStyle extends TextStyleConfig {
+  cssFontFamily: string;
+}
+
 export interface ResolvedCaptionStyle {
   font: string;
   cssFontFamily: string;
@@ -225,31 +230,144 @@ export function resolveFontCssFamily(fontName: string): string {
   return `"${fontName || 'Plus Jakarta Sans'}", sans-serif`;
 }
 
-export function resolveCaptionStyle(config: Partial<RenderConfig>): ResolvedCaptionStyle {
-  const font = config.font || 'Helvetica Neue';
-  const fontSize = clampNum(config.fontSize ?? 64, 24, 120);
+export function resolveTextStyle(
+  input: Partial<TextStyleConfig>,
+  fallback?: Partial<TextStyleConfig>
+): ResolvedTextStyle {
+  const merged = { ...fallback, ...input };
+  const font = merged.font || 'Helvetica Neue';
+  const fontSize = clampNum(merged.fontSize ?? 64, 24, 120);
   const maxBgMargin = getMaxBgCaptionMargin(fontSize);
-  const rawHook = config.hookPosition;
-  const hookPosition: HookPosition =
-    rawHook === 'bottom' || rawHook === 'auto' ? rawHook : 'top';
 
   return {
     font,
     cssFontFamily: resolveFontCssFamily(font),
     fontSize,
-    fontWeight: config.fontWeight ?? 'bold',
-    fontItalic: Boolean(config.fontItalic),
-    textCase: config.textCase ?? 'normal',
-    textColor: normalizeHex(config.textColor, '#FFFFFF'),
-    outlineColor: normalizeHex(config.outlineColor, '#000000'),
-    outlineWidth: clampNum(config.outlineWidth ?? 3, 0, 8),
-    captionBgStyle: config.captionBgStyle ?? 'box',
-    captionBgColor: normalizeHex(config.captionBgColor, '#000000'),
-    captionBgOpacity: clampFloat(config.captionBgOpacity ?? 0.65, 0, 1),
-    letterSpacing: clampNum(config.letterSpacing ?? 0, -2, 10),
-    captionAlignment: clampAlignmentToBg(config.captionAlignment),
-    captionMarginTop: clampNum(config.captionMarginTop ?? 120, 24, maxBgMargin),
-    captionMarginX: clampNum(config.captionMarginX ?? 48, 16, 260),
+    fontWeight: merged.fontWeight ?? 'bold',
+    fontItalic: Boolean(merged.fontItalic),
+    textCase: merged.textCase ?? 'normal',
+    textColor: normalizeHex(merged.textColor, '#FFFFFF'),
+    outlineColor: normalizeHex(merged.outlineColor, '#000000'),
+    outlineWidth: clampNum(merged.outlineWidth ?? 3, 0, 8),
+    bgStyle: merged.bgStyle ?? 'box',
+    bgColor: normalizeHex(merged.bgColor, '#000000'),
+    bgOpacity: clampFloat(merged.bgOpacity ?? 0.65, 0, 1),
+    letterSpacing: clampNum(merged.letterSpacing ?? 0, -2, 10),
+    alignment: clampAlignmentToBg(merged.alignment),
+    marginV: clampNum(merged.marginV ?? 120, 24, maxBgMargin),
+    marginX: clampNum(merged.marginX ?? 48, 16, 260),
+  };
+}
+
+export function configToSubtitleTextStyle(config: Partial<RenderConfig>): TextStyleConfig {
+  const r = resolveTextStyle({
+    font: config.font,
+    fontSize: config.fontSize,
+    fontWeight: config.fontWeight,
+    fontItalic: config.fontItalic,
+    textCase: config.textCase,
+    textColor: config.textColor,
+    outlineColor: config.outlineColor,
+    outlineWidth: config.outlineWidth,
+    bgStyle: config.captionBgStyle,
+    bgColor: config.captionBgColor,
+    bgOpacity: config.captionBgOpacity,
+    letterSpacing: config.letterSpacing,
+    alignment: config.captionAlignment,
+    marginV: config.captionMarginTop,
+    marginX: config.captionMarginX,
+  });
+  return {
+    font: r.font,
+    fontSize: r.fontSize,
+    fontWeight: r.fontWeight,
+    fontItalic: r.fontItalic,
+    textCase: r.textCase,
+    textColor: r.textColor,
+    outlineColor: r.outlineColor,
+    outlineWidth: r.outlineWidth,
+    bgStyle: r.bgStyle,
+    bgColor: r.bgColor,
+    bgOpacity: r.bgOpacity,
+    letterSpacing: r.letterSpacing,
+    alignment: r.alignment,
+    marginV: r.marginV,
+    marginX: r.marginX,
+  };
+}
+
+export function textStyleToSubtitlePatch(patch: Partial<TextStyleConfig>): Partial<RenderConfig> {
+  const out: Partial<RenderConfig> = {};
+  if (patch.font !== undefined) out.font = patch.font;
+  if (patch.fontSize !== undefined) out.fontSize = patch.fontSize;
+  if (patch.fontWeight !== undefined) out.fontWeight = patch.fontWeight;
+  if (patch.fontItalic !== undefined) out.fontItalic = patch.fontItalic;
+  if (patch.textCase !== undefined) out.textCase = patch.textCase;
+  if (patch.textColor !== undefined) out.textColor = patch.textColor;
+  if (patch.outlineColor !== undefined) out.outlineColor = patch.outlineColor;
+  if (patch.outlineWidth !== undefined) out.outlineWidth = patch.outlineWidth;
+  if (patch.bgStyle !== undefined) out.captionBgStyle = patch.bgStyle;
+  if (patch.bgColor !== undefined) out.captionBgColor = patch.bgColor;
+  if (patch.bgOpacity !== undefined) out.captionBgOpacity = patch.bgOpacity;
+  if (patch.letterSpacing !== undefined) out.letterSpacing = patch.letterSpacing;
+  if (patch.alignment !== undefined) out.captionAlignment = patch.alignment;
+  if (patch.marginV !== undefined) out.captionMarginTop = patch.marginV;
+  if (patch.marginX !== undefined) out.captionMarginX = patch.marginX;
+  return out;
+}
+
+export function resolveSubtitleStyle(config: Partial<RenderConfig>): ResolvedTextStyle {
+  return resolveTextStyle(configToSubtitleTextStyle(config));
+}
+
+export function resolveHookStyle(config: Partial<RenderConfig>): ResolvedTextStyle {
+  const sub = configToSubtitleTextStyle(config);
+  const legacyAlign: CaptionAlignment =
+    config.hookPosition === 'bottom'
+      ? 2
+      : config.hookPosition === 'auto'
+        ? sub.alignment
+        : 8;
+
+  const fallback: TextStyleConfig = {
+    ...sub,
+    alignment: legacyAlign,
+  };
+
+  // Preserve explicit hookStyle values while keeping fallback defaults & BG-band safety
+  const explicit = config.hookStyle ?? {};
+  const cleanedExplicit: Partial<TextStyleConfig> = {};
+  for (const [k, v] of Object.entries(explicit)) {
+    if (v !== undefined) {
+      (cleanedExplicit as Record<string, unknown>)[k] = v;
+    }
+  }
+  return resolveTextStyle(cleanedExplicit, fallback);
+}
+
+export function resolveCaptionStyle(config: Partial<RenderConfig>): ResolvedCaptionStyle {
+  const sub = resolveSubtitleStyle(config);
+  const rawHook = config.hookPosition;
+  const hookPosition: HookPosition =
+    rawHook === 'bottom' || rawHook === 'auto' ? rawHook : 'top';
+
+  return {
+    font: sub.font,
+    cssFontFamily: sub.cssFontFamily,
+    fontSize: sub.fontSize,
+    fontWeight: sub.fontWeight,
+    fontItalic: sub.fontItalic,
+    textCase: sub.textCase,
+    textColor: sub.textColor,
+    outlineColor: sub.outlineColor,
+    outlineWidth: sub.outlineWidth,
+    captionBgStyle: sub.bgStyle,
+    captionBgColor: sub.bgColor,
+    captionBgOpacity: sub.bgOpacity,
+    letterSpacing: sub.letterSpacing,
+    captionAlignment: sub.alignment,
+    captionMarginTop: sub.marginV,
+    captionMarginX: sub.marginX,
     hookPosition,
   };
 }
