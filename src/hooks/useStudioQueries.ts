@@ -308,6 +308,15 @@ export function useTranscribeAndAnalyzeLocalVideo(
       cpAfterTranscribe.fullTranscript = transcript;
       saveTranscriptionCheckpoint(cpAfterTranscribe);
 
+      if (projectId && transcript.trim()) {
+        try {
+          await studioApi.saveTranscript(projectId, transcript, cfg);
+          queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+        } catch {
+          // Non-fatal: checkpoint still preserves transcript if immediate disk write fails
+        }
+      }
+
       vars.onTranscriptReady?.(transcript);
       vars.onProgress?.({
         progress: computeChunkedTranscriptionProgress({ phase: 'analyzing' }),
@@ -332,7 +341,7 @@ export function useTranscribeAndAnalyzeLocalVideo(
       if (projectId) {
         vars.onProgress?.({
           progress: computeChunkedTranscriptionProgress({ phase: 'saving' }),
-          stage: '4. Saving transcript and viral clips to project.json...',
+          stage: '4. Saving transcript.txt, viral_moments.json & viral_moments.md...',
         });
         try {
           await studioApi.saveProjectAnalysis(

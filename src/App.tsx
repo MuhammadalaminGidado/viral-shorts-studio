@@ -592,6 +592,9 @@ function StudioWorkspace() {
                       ? (uploadLocalSourceMutation.error as Error).message
                       : null
                   }
+                  onPreviewDownload={(req) =>
+                    studioApi.previewDownload(activeProject.id, req, runnerConfig)
+                  }
                   onDownload={(req) => downloadMutation.mutate(req)}
                   onUploadLocalSource={async (req) => {
                     setLocalUploadProgress({

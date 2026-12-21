@@ -5,6 +5,7 @@ import type {
   AssetScope,
   ClipCaptionBundle,
   CreateProjectRequest,
+  DownloadPreviewInfo,
   DownloadRequest,
   GenerateCaptionsRequest,
   LocalSourceUploadRequest,
@@ -138,6 +139,25 @@ export const studioApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
     });
+  },
+
+  async previewDownload(
+    projectId: string,
+    req: DownloadRequest,
+    cfg: RunnerConfig
+  ): Promise<DownloadPreviewInfo> {
+    if (cfg.mockMode) {
+      await new Promise((r) => setTimeout(r, 180));
+      return mockLocalStore.previewDownload(projectId, req);
+    }
+    return fetchJson<DownloadPreviewInfo>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/download/preview`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+      }
+    );
   },
 
   async downloadVideo(
@@ -331,6 +351,39 @@ export const studioApi = {
     );
   },
 
+  async saveTranscript(
+    projectId: string,
+    transcript: string,
+    cfg: RunnerConfig
+  ): Promise<{ transcriptPath?: string }> {
+    if (cfg.mockMode) {
+      mockLocalStore.updateProjectData(projectId, (p) => ({
+        ...p,
+        transcript,
+        transcriptPath: transcript.trim() ? 'captions/transcript.txt' : p.transcriptPath,
+      }));
+      return {
+        transcriptPath: transcript.trim() ? 'captions/transcript.txt' : undefined,
+      };
+    }
+    try {
+      const res = await fetchJson<{ ok: boolean; transcriptPath?: string }>(
+        `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/transcript`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transcript }),
+        }
+      );
+      return { transcriptPath: res.transcriptPath };
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 404 && err.message === 'Not Found') {
+        return {};
+      }
+      throw err;
+    }
+  },
+
   async saveProjectAnalysis(
     projectId: string,
     transcript: string,
@@ -342,6 +395,9 @@ export const studioApi = {
         ...p,
         transcript,
         analyzedClips: clips,
+        transcriptPath: transcript.trim() ? 'captions/transcript.txt' : p.transcriptPath,
+        viralMomentsJsonPath: 'captions/viral_moments.json',
+        viralMomentsMdPath: 'captions/viral_moments.md',
       }));
       return;
     }

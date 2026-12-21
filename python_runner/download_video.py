@@ -742,6 +742,231 @@ def download_video(
     return source_dir
 
 
+def _probe_gdrive_info(
+    url: str,
+    file_id: str,
+    output: str | None = None,
+    section_range: str | None = None,
+) -> dict:
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener.addheaders = [("User-Agent", USER_AGENT)]
+
+    candidate_url = (
+        f"https://drive.usercontent.google.com/download"
+        f"?id={urllib.parse.quote(file_id)}&export=download&confirm=t"
+    )
+    for attempt in range(2):
+        with opener.open(candidate_url, timeout=25) as resp:
+            content_type = resp.headers.get("Content-Type", "")
+            content_disp = resp.headers.get("Content-Disposition", "")
+            content_len = resp.headers.get("Content-Length", "")
+            first_chunk = resp.read(32768)
+
+            if _is_html_response(content_type, first_chunk):
+                rest = resp.read(256 * 1024)
+                page_html = (first_chunk + rest).decode("utf-8", errors="replace")
+                if attempt == 0:
+                    confirm_url = _extract_gdrive_confirm_url(page_html, file_id)
+                    if confirm_url:
+                        candidate_url = confirm_url
+                        continue
+                return {
+                    "url": url,
+                    "filename": sanitize_filename(output or f"gdrive_{file_id[:12]}.mp4"),
+                    "sizeBytes": None,
+                    "sizeEstimated": False,
+                    "fileType": "MP4 · Google Drive",
+                    "platform": "Google Drive",
+                    "origin": "gdrive",
+                    "mimeType": content_type.split(";", 1)[0].strip() or None,
+                    "note": "Could not inspect remote size directly. Confirm 'Anyone with the link' sharing or select browser cookies.",
+                }
+
+            ext = _infer_extension(content_type, ".mp4")
+            raw_name = _filename_from_content_disposition(content_disp) or f"gdrive_{file_id[:12]}{ext}"
+            final_name = sanitize_filename(output, raw_name) if output else raw_name
+            if not Path(final_name).suffix:
+                final_name += ext
+            size_bytes = int(content_len) if content_len.isdigit() else None
+            note = f"Clip range {section_range} will be trimmed after download." if section_range else None
+            return {
+                "url": url,
+                "filename": final_name,
+                "sizeBytes": size_bytes,
+                "sizeEstimated": bool(section_range and size_bytes is not None),
+                "fileType": f"{Path(final_name).suffix.lstrip('.').upper() or 'MP4'} · Google Drive",
+                "platform": "Google Drive",
+                "origin": "gdrive",
+                "mimeType": content_type.split(";", 1)[0].strip() or "video/mp4",
+                "note": note,
+            }
+    raise RuntimeError("Could not inspect Google Drive file metadata.")
+
+
+def _probe_direct_media_info(
+    url: str,
+    output: str | None = None,
+    section_range: str | None = None,
+) -> dict:
+    parsed = urllib.parse.urlparse(url)
+    url_filename = Path(urllib.parse.unquote(parsed.path)).name or "direct_video.mp4"
+    url_ext = Path(url_filename).suffix.lower() or ".mp4"
+    headers = {"User-Agent": USER_AGENT}
+    content_type = ""
+    content_disp = ""
+    content_len = ""
+
+    try:
+        req = urllib.request.Request(url, headers=headers, method="HEAD")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            content_type = resp.headers.get("Content-Type", "")
+            content_disp = resp.headers.get("Content-Disposition", "")
+            content_len = resp.headers.get("Content-Length", "")
+    except Exception:
+        req = urllib.request.Request(url, headers={**headers, "Range": "bytes=0-0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            content_type = resp.headers.get("Content-Type", "")
+            content_disp = resp.headers.get("Content-Disposition", "")
+            content_range = resp.headers.get("Content-Range", "")
+            if "/" in content_range:
+                total_part = content_range.rsplit("/", 1)[-1].strip()
+                if total_part.isdigit():
+                    content_len = total_part
+            if not content_len:
+                content_len = resp.headers.get("Content-Length", "")
+
+    ext = _infer_extension(content_type, url_ext)
+    raw_name = _filename_from_content_disposition(content_disp) or url_filename
+    final_name = sanitize_filename(output, raw_name) if output else raw_name
+    if not Path(final_name).suffix:
+        final_name += ext
+    size_bytes = int(content_len) if content_len.isdigit() else None
+    ext_label = Path(final_name).suffix.lstrip(".").upper() or "MEDIA"
+    note = f"Clip range {section_range} will be trimmed after download." if section_range else None
+    return {
+        "url": url,
+        "filename": final_name,
+        "sizeBytes": size_bytes,
+        "sizeEstimated": bool(section_range and size_bytes is not None),
+        "fileType": f"{ext_label} · Direct {ext_label}",
+        "platform": f"Direct {ext_label}",
+        "origin": "direct",
+        "mimeType": content_type.split(";", 1)[0].strip() or None,
+        "note": note,
+    }
+
+
+def _probe_yt_dlp_info(
+    url: str,
+    quality: str,
+    output: str | None = None,
+    section_range: str | None = None,
+    cookies_browser: str | None = None,
+) -> dict:
+    yt_dlp = find_yt_dlp()
+    origin, platform_label = detect_source_platform(url)
+    max_h = QUALITY_HEIGHTS[quality.lower()]
+    if is_youtube_url(url):
+        format_spec = f"bestvideo[height<={max_h}]+bestaudio/best[height<={max_h}]"
+    else:
+        format_spec = f"bestvideo[height<={max_h}]+bestaudio/best[height<={max_h}]/best"
+
+    cmd = [yt_dlp]
+    if is_youtube_url(url):
+        cmd.extend(["--extractor-args", "youtube:player_client=default,mweb,web_safari"])
+    cmd.extend(["--dump-json", "--no-playlist", "--skip-download", "-f", format_spec])
+    safe_browser = validate_cookie_browser(cookies_browser)
+    if safe_browser:
+        cmd.extend(["--cookies-from-browser", safe_browser])
+    cmd.extend(["--", url])
+
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout or "yt-dlp metadata probe failed").strip()
+        raise RuntimeError(err[-300:])
+
+    meta = json.loads(result.stdout.splitlines()[0])
+    ext = str(meta.get("ext") or "mp4").lower()
+    title_slug = slugify(str(meta.get("title") or platform_label))
+    tag = f"_{re.sub(r'[^0-9A-Za-z_-]+', '_', section_range).strip('_')}" if section_range else ""
+    if output:
+        filename = sanitize_filename(output, f"{title_slug}.mp4")
+        if not Path(filename).suffix:
+            filename += ".mp4"
+    else:
+        filename = f"full_video_{quality}{tag}.mp4" if not meta.get("title") else f"{title_slug}_{quality}{tag}.mp4"
+
+    exact_size = meta.get("filesize")
+    approx_size = meta.get("filesize_approx")
+    size_bytes: int | None = None
+    size_estimated = False
+    if isinstance(exact_size, (int, float)) and exact_size > 0:
+        size_bytes = int(exact_size)
+    elif isinstance(approx_size, (int, float)) and approx_size > 0:
+        size_bytes = int(approx_size)
+        size_estimated = True
+    else:
+        req_formats = meta.get("requested_formats") or []
+        total = 0
+        for fmt in req_formats:
+            fsize = fmt.get("filesize") or fmt.get("filesize_approx")
+            if isinstance(fsize, (int, float)) and fsize > 0:
+                total += int(fsize)
+                if not fmt.get("filesize"):
+                    size_estimated = True
+        if total > 0:
+            size_bytes = total
+            if not size_estimated:
+                size_estimated = True
+
+    note_parts = []
+    if section_range:
+        note_parts.append(f"Selected clip range ({section_range}) will be smaller than the full video.")
+        if size_bytes is not None:
+            size_estimated = True
+    if ext != "mp4":
+        note_parts.append(f"Source container ({ext.upper()}) will be merged to MP4.")
+
+    return {
+        "url": url,
+        "filename": filename,
+        "sizeBytes": size_bytes,
+        "sizeEstimated": size_estimated,
+        "fileType": f"MP4 · {platform_label}",
+        "platform": platform_label,
+        "origin": origin,
+        "mimeType": "video/mp4",
+        "note": " ".join(note_parts) or None,
+    }
+
+
+def probe_download_info(
+    url: str,
+    quality: str = "2k",
+    output: str | None = None,
+    section_range: str | None = None,
+    cookies_browser: str | None = None,
+) -> dict:
+    clean_url = validate_http_url(url)
+    validate_cookie_browser(cookies_browser)
+    if is_gdrive_folder_url(clean_url):
+        raise ValueError("Google Drive folder links are not supported. Paste a single video file link instead.")
+
+    gdrive_file_id = extract_gdrive_file_id(clean_url)
+    if gdrive_file_id:
+        return _probe_gdrive_info(clean_url, gdrive_file_id, output=output, section_range=section_range)
+    if is_direct_media_url(clean_url):
+        return _probe_direct_media_info(clean_url, output=output, section_range=section_range)
+    return _probe_yt_dlp_info(
+        clean_url,
+        quality=quality,
+        output=output,
+        section_range=section_range,
+        cookies_browser=cookies_browser,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Download YouTube, Google Drive, direct media, or yt-dlp video URLs into ~/Desktop/shorts_projects/<project>/source/."

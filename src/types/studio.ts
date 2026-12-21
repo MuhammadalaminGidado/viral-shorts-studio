@@ -74,6 +74,7 @@ export interface ViralClip {
   id: string;
   rank: number;
   title: string;
+  tagline?: string; // 1-sentence punchy summary explaining why viewers care
   range: string; // MM:SS-MM:SS
   duration: number; // 15-55s
   viralScore: number; // 0-100
@@ -220,6 +221,9 @@ export interface ProjectSummary {
 
 export interface ProjectData extends ProjectSummary {
   transcript: string;
+  transcriptPath?: string;
+  viralMomentsJsonPath?: string;
+  viralMomentsMdPath?: string;
   sources: SourceVideo[];
   analyzedClips: ViralClip[];
   captionsByClip: Record<string, ClipCaptionBundle>;
@@ -234,6 +238,18 @@ export interface DownloadRequest {
   range?: string;
   output?: string;
   cookiesBrowser?: BrowserCookieSource;
+}
+
+export interface DownloadPreviewInfo {
+  url?: string;
+  filename: string;
+  sizeBytes: number | null;
+  sizeEstimated?: boolean;
+  fileType: string;
+  platform?: string;
+  origin?: SourceVideo['origin'];
+  mimeType?: string;
+  note?: string;
 }
 
 export interface CreateProjectRequest {

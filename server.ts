@@ -249,7 +249,8 @@ Strict requirements:
 - Provide exact "MM:SS-MM:SS" range matching timestamps in the transcript (or realistic timestamps if only URL/notes are provided).
 - Rank moments from 1 (highest viral potential) to N, with viralScore from 0 to 100.
 - hookMechanism: concise explanation (1-2 sentences) of the psychological retention trigger (curiosity gap, contrarian claim, high-stakes confession, pattern interrupt, etc.).
-- hookCaption: a spoiler-free 3 to 8 word opening hook burned onto the 3.0s still-image intro before dialogue starts. NEVER spoil the punchline.`;
+- hookCaption: a spoiler-free 3 to 8 word opening hook burned onto the 3.0s still-image intro before dialogue starts. NEVER spoil the punchline.
+- tagline: a punchy 1-sentence editorial tagline (10 to 20 words) summarizing why this moment matters and grabs viewers, distinct from both title and hookCaption.`;
 
       const promptParts = [
         projectTitle ? `Project Title: ${projectTitle}` : '',
@@ -280,6 +281,7 @@ Strict requirements:
                       properties: {
                         rank: { type: 'integer' },
                         title: { type: 'string' },
+                        tagline: { type: 'string' },
                         range: { type: 'string' },
                         duration: { type: 'integer' },
                         viralScore: { type: 'integer' },
@@ -290,6 +292,7 @@ Strict requirements:
                       required: [
                         'rank',
                         'title',
+                        'tagline',
                         'range',
                         'duration',
                         'viralScore',
@@ -310,6 +313,7 @@ Strict requirements:
         clips?: Array<{
           rank: number;
           title: string;
+          tagline?: string;
           range: string;
           duration: number;
           viralScore: number;
@@ -323,6 +327,7 @@ Strict requirements:
         id: `clip-${Date.now()}-${idx + 1}`,
         rank: clip.rank || idx + 1,
         title: clip.title,
+        tagline: (clip.tagline ?? '').trim() || clip.hookCaption,
         range: clip.range,
         duration: Math.max(15, Math.min(55, Math.round(clip.duration || 30))),
         viralScore: Math.max(0, Math.min(100, Math.round(clip.viralScore || 80))),

@@ -2,6 +2,7 @@ import { useEffect, useState, type ChangeEvent } from 'react';
 import {
   Check,
   Copy,
+  Download,
   FileAudio,
   FileText,
   FolderOpen,
@@ -14,6 +15,14 @@ import {
 import { SAMPLE_TRANSCRIPT } from '../data/seedProjects';
 import { localFileRegistry } from '../services/localFileRegistry';
 import type { ClipCaptionBundle, ProjectData, ViralClip } from '../types/studio';
+import {
+  buildAnalysisExportFilename,
+  downloadTextFile,
+  formatViralMomentsJson,
+  formatViralMomentsMarkdown,
+  resolveClipTagline,
+} from '../utils/analysisExport';
+import { getUtf8ByteLength } from '../utils/fileSize';
 import { validateBrowserMediaSize } from '../utils/audioExtractor';
 import type { ProgressUpdate } from '../utils/processProgress';
 import { parseSrt } from '../utils/timecode';
@@ -24,6 +33,7 @@ import {
   formatCheckpointSummary,
   loadTranscriptionCheckpoint,
 } from '../utils/transcriptionCheckpoint';
+import { DownloadPreviewModal } from './DownloadPreviewModal';
 import { ProcessProgressBar } from './ProcessProgressBar';
 
 interface ViralAnalysisTabProps {
@@ -105,6 +115,13 @@ export function ViralAnalysisTab({
   const [formError, setFormError] = useState<string | null>(null);
   const [fileHandleVersion, setFileHandleVersion] = useState(0);
   const [checkpointVersion, setCheckpointVersion] = useState(0);
+  const [pendingExport, setPendingExport] = useState<{
+    title: string;
+    filename: string;
+    content: string;
+    mimeType: string;
+    fileType: string;
+  } | null>(null);
 
   const effectiveSource =
     project.sources.find((s) => s.id === selectedSourceId) ??
@@ -464,12 +481,43 @@ export function ViralAnalysisTab({
           </div>
 
           <div>
-            <label
-              htmlFor="analysis-transcript"
-              className="block text-xs font-medium text-zinc-300 mb-1.5"
-            >
-              Timestamped Video Transcript
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <label
+                  htmlFor="analysis-transcript"
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  Timestamped Video Transcript
+                </label>
+                {project.transcriptPath ? (
+                  <span
+                    data-testid="transcript-saved-path"
+                    className="font-mono text-[11px] text-emerald-400"
+                  >
+                    Saved: {project.transcriptPath}
+                  </span>
+                ) : null}
+              </div>
+
+              <button
+                type="button"
+                data-testid="download-transcript-btn"
+                disabled={!transcript.trim()}
+                onClick={() =>
+                  setPendingExport({
+                    title: 'Transcript Download Preview',
+                    filename: buildAnalysisExportFilename(project.slug, 'transcript'),
+                    content: transcript.trim() + '\n',
+                    mimeType: 'text/plain;charset=utf-8',
+                    fileType: 'TXT · Plain Text Transcript',
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                <Download className="h-3 w-3" />
+                <span>Download .txt</span>
+              </button>
+            </div>
             <textarea
               id="analysis-transcript"
               rows={6}
@@ -594,14 +642,60 @@ export function ViralAnalysisTab({
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-start">
         {/* Ranked Clips List */}
         <section className="xl:col-span-6 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-zinc-100">
-              Ranked Viral Moments
-            </h3>
-            <span className="text-xs text-zinc-400 tabular-nums">
-              {project.analyzedClips.length} moments
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Ranked Viral Moments
+              </h3>
+              <span className="text-xs text-zinc-400 tabular-nums">
+                {project.analyzedClips.length} moments
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="download-moments-json-btn"
+                disabled={project.analyzedClips.length === 0}
+                onClick={() =>
+                  setPendingExport({
+                    title: 'Viral Moments JSON Preview',
+                    filename: buildAnalysisExportFilename(project.slug, 'moments-json'),
+                    content: formatViralMomentsJson(project.title, project.analyzedClips) + '\n',
+                    mimeType: 'application/json;charset=utf-8',
+                    fileType: 'JSON · Structured Viral Moments',
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+              >
+                <Download className="h-3 w-3" />
+                <span>JSON</span>
+              </button>
+              <button
+                type="button"
+                data-testid="download-moments-md-btn"
+                disabled={project.analyzedClips.length === 0}
+                onClick={() =>
+                  setPendingExport({
+                    title: 'Viral Moments Markdown Preview',
+                    filename: buildAnalysisExportFilename(project.slug, 'moments-md'),
+                    content: formatViralMomentsMarkdown(project.title, project.analyzedClips),
+                    mimeType: 'text/markdown;charset=utf-8',
+                    fileType: 'Markdown · Viral Moments Summary',
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+              >
+                <Download className="h-3 w-3" />
+                <span>Markdown</span>
+              </button>
+            </div>
           </div>
+          {(project.viralMomentsJsonPath || project.viralMomentsMdPath) ? (
+            <p className="font-mono text-[11px] text-zinc-500">
+              Saved: {[project.viralMomentsJsonPath, project.viralMomentsMdPath].filter(Boolean).join(' · ')}
+            </p>
+          ) : null}
 
           {project.analyzedClips.length === 0 ? (
             <div className="rounded-lg border border-dashed border-zinc-800 p-8 text-center">
@@ -640,6 +734,13 @@ export function ViralAnalysisTab({
                         <h4 className="mt-1 text-sm font-semibold text-zinc-100">
                           {clip.title}
                         </h4>
+                        <p
+                          data-testid="moment-tagline"
+                          className="mt-1 text-xs text-zinc-300 leading-snug"
+                        >
+                          <span className="text-zinc-500 font-medium">Tagline: </span>
+                          {resolveClipTagline(clip)}
+                        </p>
                       </div>
 
                       <div className="shrink-0 text-right tabular-nums">
@@ -916,6 +1017,33 @@ export function ViralAnalysisTab({
           </div>
         </section>
       </div>
+      <DownloadPreviewModal
+        isOpen={Boolean(pendingExport)}
+        title={pendingExport?.title}
+        preview={
+          pendingExport
+            ? {
+                filename: pendingExport.filename,
+                sizeBytes: getUtf8ByteLength(pendingExport.content),
+                sizeEstimated: false,
+                fileType: pendingExport.fileType,
+                mimeType: pendingExport.mimeType,
+              }
+            : null
+        }
+        textContent={pendingExport?.content ?? null}
+        confirmLabel="Confirm Download"
+        onClose={() => setPendingExport(null)}
+        onConfirm={() => {
+          if (!pendingExport) return;
+          downloadTextFile(
+            pendingExport.filename,
+            pendingExport.content,
+            pendingExport.mimeType
+          );
+          setPendingExport(null);
+        }}
+      />
     </div>
   );
 }

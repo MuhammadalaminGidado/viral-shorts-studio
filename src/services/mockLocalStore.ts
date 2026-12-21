@@ -5,6 +5,7 @@ import type {
   AssetScope,
   ClipCaptionBundle,
   CreateProjectRequest,
+  DownloadPreviewInfo,
   DownloadRequest,
   LocalSourceUploadRequest,
   OutputClip,
@@ -219,6 +220,45 @@ export const mockLocalStore = {
     next[idx] = updated;
     writeStorageProjects(next);
     return updated;
+  },
+
+  previewDownload(projectId: string, req: DownloadRequest): DownloadPreviewInfo {
+    const info = detectSourcePlatform(req.url);
+    const filename = deriveMockDownloadFilename(
+      projectId,
+      req.url,
+      req.quality,
+      req.range,
+      req.output
+    );
+    const ext = (filename.split('.').pop() || 'mp4').toUpperCase();
+    const baseMb =
+      req.quality === '4k'
+        ? 2840
+        : req.quality === '2k'
+          ? 1420
+          : req.quality === '1080p'
+            ? 680
+            : 340;
+    const sizeBytes = Math.round(baseMb * 1024 * 1024);
+    const noteParts = ['Preview estimate (connect Local Python Runner for exact remote size).'];
+    if (req.range) {
+      noteParts.unshift(`Clip range: ${req.range}.`);
+    }
+    if (req.cookiesBrowser) {
+      noteParts.push(`Using ${req.cookiesBrowser} browser cookies.`);
+    }
+
+    return {
+      url: req.url,
+      filename,
+      sizeBytes,
+      sizeEstimated: true,
+      fileType: `${ext} · ${info.platform}`,
+      platform: info.platform,
+      origin: info.origin,
+      note: noteParts.join(' '),
+    };
   },
 
   downloadVideo(projectId: string, req: DownloadRequest): SourceVideo {

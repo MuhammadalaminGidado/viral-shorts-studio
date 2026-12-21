@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import { Download, Eye, Film, FolderInput, Sliders, Sparkles, Upload } from 'lucide-react';
 import type {
   BrowserCookieSource,
+  DownloadPreviewInfo,
   DownloadRequest,
   LocalSourceUploadRequest,
   ProjectData,
@@ -16,6 +17,7 @@ import {
 } from '../utils/sourcePlatform';
 import { validateBrowserMediaSize } from '../utils/audioExtractor';
 import type { ProgressUpdate } from '../utils/processProgress';
+import { DownloadPreviewModal } from './DownloadPreviewModal';
 import { MediaFallbackImage } from './MediaFallbackImage';
 import { ProcessProgressBar } from './ProcessProgressBar';
 import { ThumbnailPreviewModal } from './ThumbnailPreviewModal';
@@ -27,6 +29,7 @@ interface SourceDownloadTabProps {
   isUploadingLocal: boolean;
   localUploadProgress: ProgressUpdate | null;
   localUploadError: string | null;
+  onPreviewDownload: (req: DownloadRequest) => Promise<DownloadPreviewInfo>;
   onDownload: (req: DownloadRequest) => void;
   onUploadLocalSource: (req: LocalSourceUploadRequest) => Promise<void>;
   onAnalyzeSource: (video: SourceVideo) => void;
@@ -146,6 +149,7 @@ export function SourceDownloadTab({
   isUploadingLocal,
   localUploadProgress,
   localUploadError,
+  onPreviewDownload,
   onDownload,
   onUploadLocalSource,
   onAnalyzeSource,
@@ -160,6 +164,10 @@ export function SourceDownloadTab({
   const [outputFilename, setOutputFilename] = useState('');
   const [cookiesBrowser, setCookiesBrowser] = useState<BrowserCookieSource>('');
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [pendingDownloadReq, setPendingDownloadReq] = useState<DownloadRequest | null>(null);
+  const [downloadPreviewInfo, setDownloadPreviewInfo] = useState<DownloadPreviewInfo | null>(null);
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const detectedSource = detectSourcePlatform(url);
   const hasUrlInput = Boolean(url.trim());
@@ -182,11 +190,33 @@ export function SourceDownloadTab({
     setDiskQuality('1080p');
     setPreviewSource(null);
     setPreviewStaged(false);
+    setPendingDownloadReq(null);
+    setDownloadPreviewInfo(null);
+    setPreviewError(null);
     setValidationError(null);
     if (localFileInputRef.current) {
       localFileInputRef.current.value = '';
     }
   }, [project.id, project.youtubeUrl]);
+
+  const inspectDownloadPreview = async (req: DownloadRequest) => {
+    setPendingDownloadReq(req);
+    setDownloadPreviewInfo(null);
+    setPreviewError(null);
+    setIsLoadingPreview(true);
+    try {
+      const info = await onPreviewDownload(req);
+      setDownloadPreviewInfo(info);
+    } catch (err) {
+      setPreviewError(
+        err instanceof Error
+          ? err.message
+          : 'Could not inspect remote file name and size.'
+      );
+    } finally {
+      setIsLoadingPreview(false);
+    }
+  };
 
   const handleUrlSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -205,13 +235,14 @@ export function SourceDownloadTab({
       return;
     }
     setValidationError(null);
-    onDownload({
+    const req: DownloadRequest = {
       url: trimmedUrl,
       quality,
       range: range.trim() || undefined,
       output: outputFilename.trim() || undefined,
       cookiesBrowser: cookiesBrowser || undefined,
-    });
+    };
+    void inspectDownloadPreview(req);
   };
 
   const handleLocalFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -924,6 +955,34 @@ export function SourceDownloadTab({
           stagedVideo ? formatSecondsToTimecode(stagedVideo.durationSeconds) : undefined
         }
         channelName={`@${project.slug.replace(/-/g, '')}`}
+      />
+      <DownloadPreviewModal
+        isOpen={Boolean(pendingDownloadReq)}
+        title="Video Download Preview"
+        preview={downloadPreviewInfo}
+        isLoading={isLoadingPreview}
+        error={previewError}
+        confirmLabel="Download to Project"
+        onRetry={
+          pendingDownloadReq
+            ? () => {
+                void inspectDownloadPreview(pendingDownloadReq);
+              }
+            : undefined
+        }
+        onClose={() => {
+          setPendingDownloadReq(null);
+          setDownloadPreviewInfo(null);
+          setPreviewError(null);
+        }}
+        onConfirm={() => {
+          if (!pendingDownloadReq) return;
+          const req = pendingDownloadReq;
+          setPendingDownloadReq(null);
+          setDownloadPreviewInfo(null);
+          setPreviewError(null);
+          onDownload(req);
+        }}
       />
     </div>
   );

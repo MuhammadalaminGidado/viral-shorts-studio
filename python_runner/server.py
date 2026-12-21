@@ -611,9 +611,22 @@ def build_project_data(pdir: Path) -> dict[str, Any]:
     proj_assets = build_assets_list(pdir / "assets", "project", pdir.name, meta.get("assetMeta") or {})
     shared_assets = build_assets_list(SHARED_ASSETS_DIR, "shared", "_shared_assets", {})
     summary = _assemble_summary(pdir, meta, sources, outputs, proj_assets)
+    captions_dir = pdir / "captions"
+    transcript_path = meta.get("transcriptPath") or (
+        "captions/transcript.txt" if (captions_dir / "transcript.txt").is_file() else ""
+    )
+    moments_json_path = meta.get("viralMomentsJsonPath") or (
+        "captions/viral_moments.json" if (captions_dir / "viral_moments.json").is_file() else ""
+    )
+    moments_md_path = meta.get("viralMomentsMdPath") or (
+        "captions/viral_moments.md" if (captions_dir / "viral_moments.md").is_file() else ""
+    )
     return {
         **summary,
         "transcript": meta.get("transcript") or "",
+        "transcriptPath": transcript_path or None,
+        "viralMomentsJsonPath": moments_json_path or None,
+        "viralMomentsMdPath": moments_md_path or None,
         "sources": sources,
         "analyzedClips": meta.get("analyzedClips") or [],
         "captionsByClip": meta.get("captionsByClip") or {},
@@ -726,6 +739,10 @@ class LinkLocalSourceRequest(BaseModel):
 
 class UpdateSourceDiskPathRequest(BaseModel):
     localDiskPath: str = ""
+
+
+class SaveTranscriptRequest(BaseModel):
+    transcript: str = ""
 
 
 class SaveAnalysisRequest(BaseModel):
@@ -843,6 +860,38 @@ def delete_project(project_id: str) -> dict[str, str]:
     pdir = resolve_project_dir(project_id)
     shutil.rmtree(pdir)
     return {"deleted": pdir.name}
+
+
+@app.post("/api/projects/{project_id}/download/preview")
+def preview_download(project_id: str, req: DownloadRequest) -> dict[str, Any]:
+    clean_url = req.url.strip()
+    if not clean_url.lower().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Only valid http:// and https:// video URLs are supported.")
+
+    import importlib.util
+
+    script_path = SCRIPTS_DIR / "download_video.py"
+    spec = importlib.util.spec_from_file_location("vss_download_video", script_path)
+    if spec is None or spec.loader is None:
+        raise HTTPException(status_code=500, detail="Could not load download_video.py.")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    log_event(f"Inspecting download preview for project '{project_id}' ({req.quality}): {clean_url}")
+    try:
+        info = mod.probe_download_info(
+            url=clean_url,
+            quality=req.quality,
+            output=req.output,
+            section_range=req.range,
+            cookies_browser=req.cookiesBrowser or None,
+        )
+        return info
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        log_event(f"Preview failed for project '{project_id}': {exc}", error=True)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @app.post("/api/projects/{project_id}/download")
@@ -1031,14 +1080,147 @@ def update_source_disk_path(
     return {"id": safe_name, "localDiskPath": entry["localDiskPath"]}
 
 
+def _resolve_clip_tagline(clip: dict[str, Any]) -> str:
+    dedicated = str(clip.get("tagline") or "").strip()
+    if dedicated:
+        return dedicated
+    hook = str(clip.get("hookCaption") or "").strip()
+    if hook:
+        return hook
+    return str(clip.get("title") or "").strip()
+
+
+def format_viral_moments_markdown(
+    project_title: str,
+    clips: list[dict[str, Any]],
+    generated_at: str,
+) -> str:
+    ordered = sorted(clips, key=lambda c: int(c.get("rank") or 0))
+    lines = [
+        f"# Viral Moments — {project_title or 'Untitled Project'}",
+        "",
+        f"- **Generated:** {generated_at}",
+        f"- **Total moments:** {len(ordered)}",
+        "",
+    ]
+    if not ordered:
+        lines.extend(["_No viral moments analyzed yet._", ""])
+        return "\n".join(lines)
+
+    for idx, clip in enumerate(ordered):
+        rank = int(clip.get("rank") or idx + 1)
+        title = str(clip.get("title") or f"Moment {rank}")
+        clip_range = str(clip.get("range") or "")
+        duration = int(clip.get("duration") or 0)
+        score = int(clip.get("viralScore") or 0)
+        tagline = _resolve_clip_tagline(clip)
+        hook_caption = str(clip.get("hookCaption") or "")
+        hook_mechanism = str(clip.get("hookMechanism") or "")
+        excerpt = str(clip.get("transcriptExcerpt") or "").strip()
+        lines.extend(
+            [
+                f"## #{rank} — {title}",
+                "",
+                f"- **Timestamp range:** `{clip_range}` ({duration}s)",
+                f"- **Viral score:** {score}/100",
+                f"- **Tagline:** {tagline}",
+                f'- **3.0s still intro hook:** "{hook_caption}"',
+                f"- **Why it works:** {hook_mechanism}",
+            ]
+        )
+        if excerpt:
+            lines.append(f"- **Excerpt:** {excerpt}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def write_transcript_file(pdir: Path, transcript: str) -> str:
+    captions_dir = pdir / "captions"
+    captions_dir.mkdir(parents=True, exist_ok=True)
+    dest = captions_dir / "transcript.txt"
+    dest.write_text(transcript.rstrip() + "\n" if transcript.strip() else "", encoding="utf-8")
+    return "captions/transcript.txt"
+
+
+def write_viral_moments_files(
+    pdir: Path,
+    project_title: str,
+    clips: list[dict[str, Any]],
+) -> tuple[str, str]:
+    captions_dir = pdir / "captions"
+    captions_dir.mkdir(parents=True, exist_ok=True)
+    generated_at = now_iso()
+    ordered = sorted(clips, key=lambda c: int(c.get("rank") or 0))
+    normalized_moments = [
+        {
+            "id": str(clip.get("id") or f"clip-{idx + 1}"),
+            "rank": int(clip.get("rank") or idx + 1),
+            "title": str(clip.get("title") or ""),
+            "tagline": _resolve_clip_tagline(clip),
+            "hookCaption": str(clip.get("hookCaption") or ""),
+            "range": str(clip.get("range") or ""),
+            "duration": int(clip.get("duration") or 0),
+            "viralScore": int(clip.get("viralScore") or 0),
+            "hookMechanism": str(clip.get("hookMechanism") or ""),
+            "transcriptExcerpt": str(clip.get("transcriptExcerpt") or ""),
+        }
+        for idx, clip in enumerate(ordered)
+    ]
+    payload = {
+        "projectTitle": project_title or pdir.name,
+        "generatedAt": generated_at,
+        "totalMoments": len(normalized_moments),
+        "moments": normalized_moments,
+    }
+    json_dest = captions_dir / "viral_moments.json"
+    md_dest = captions_dir / "viral_moments.md"
+    json_dest.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    md_dest.write_text(
+        format_viral_moments_markdown(project_title or pdir.name, normalized_moments, generated_at),
+        encoding="utf-8",
+    )
+    return "captions/viral_moments.json", "captions/viral_moments.md"
+
+
+@app.post("/api/projects/{project_id}/transcript")
+def save_project_transcript(project_id: str, req: SaveTranscriptRequest) -> dict[str, Any]:
+    pdir = ensure_project(project_id)
+    meta = read_meta(pdir)
+    transcript_path = write_transcript_file(pdir, req.transcript)
+    meta["transcript"] = req.transcript
+    meta["transcriptPath"] = transcript_path
+    write_meta(pdir, meta)
+    log_event(f"Saved transcript for project '{project_id}' -> {transcript_path}")
+    return {"ok": True, "transcriptPath": transcript_path}
+
+
 @app.post("/api/projects/{project_id}/analysis")
 def save_project_analysis(project_id: str, req: SaveAnalysisRequest) -> dict[str, Any]:
-    pdir = resolve_project_dir(project_id)
+    pdir = ensure_project(project_id)
     meta = read_meta(pdir)
     meta["transcript"] = req.transcript
     meta["analyzedClips"] = req.analyzedClips
+
+    transcript_path = meta.get("transcriptPath") or ""
+    if req.transcript.strip():
+        transcript_path = write_transcript_file(pdir, req.transcript)
+        meta["transcriptPath"] = transcript_path
+
+    project_title = str(meta.get("title") or pdir.name.replace("-", " ").title())
+    json_path, md_path = write_viral_moments_files(pdir, project_title, req.analyzedClips)
+    meta["viralMomentsJsonPath"] = json_path
+    meta["viralMomentsMdPath"] = md_path
     write_meta(pdir, meta)
-    return {"ok": True, "clipCount": len(req.analyzedClips)}
+    log_event(
+        f"Saved analysis for project '{project_id}' ({len(req.analyzedClips)} moments) -> {json_path}, {md_path}"
+    )
+    return {
+        "ok": True,
+        "clipCount": len(req.analyzedClips),
+        "transcriptPath": transcript_path or None,
+        "viralMomentsJsonPath": json_path,
+        "viralMomentsMdPath": md_path,
+    }
 
 
 @app.post("/api/projects/{project_id}/render-config")
