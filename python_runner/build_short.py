@@ -133,6 +133,8 @@ def prepare_srt(
     fallback_alignment: int = 8,
     show_hook_caption: bool = True,
     show_subtitles: bool = True,
+    permanent_hook_caption: bool = False,
+    total_duration: float | None = None,
 ) -> tuple[str, str, bool]:
     if not show_hook_caption and not show_subtitles:
         return "", "", False
@@ -175,7 +177,12 @@ def prepare_srt(
         else:
             # Always keep hook in top BG band rather than center over 16:9 content
             hook_prefix = "{\\an8}"
-        final_cues.append((0.0, HOOK_DURATION, f"{hook_prefix}{hook_caption}"))
+        hook_end = (
+            max(HOOK_DURATION, float(total_duration))
+            if permanent_hook_caption and total_duration is not None
+            else HOOK_DURATION
+        )
+        final_cues.append((0.0, hook_end, f"{hook_prefix}{hook_caption}"))
     if show_subtitles:
         final_cues.extend(rest_cues)
 
@@ -286,6 +293,7 @@ def build_short(
     quality: str = "1080p",
     show_hook_caption: bool = True,
     show_subtitles: bool = True,
+    permanent_hook_caption: bool = False,
     thumbnail_image: Path | None = None,
     thumbnail_at: str | None = None,
 ) -> Path:
@@ -330,6 +338,8 @@ def build_short(
         fallback_alignment=caption_alignment,
         show_hook_caption=show_hook_caption,
         show_subtitles=show_subtitles,
+        permanent_hook_caption=permanent_hook_caption,
+        total_duration=HOOK_DURATION + clip_duration,
     )
     final_output = resolve_output_path(output_path, video_path, timestamp_range, project=project)
     thumb_path = final_output.with_name(f"{final_output.stem}_thumbnail.jpg")
@@ -345,7 +355,7 @@ def build_short(
         f"  Project:     {project or 'standalone'}\n"
         f"  Source:      {video_path.name} ({start_sec:.2f}s -> {end_sec:.2f}s)\n"
         f"  Layout:      framed 16:9 over '{effective_bg}' background\n"
-        f"  Captions:    hook={'on' if show_hook_caption else 'off'}, subtitles={'on' if show_subtitles else 'off'}, align={caption_alignment} ({font_name}, size {round(font_size * scale_factor)}, bg={caption_bg_style})\n"
+        f"  Captions:    hook={'on' if show_hook_caption else 'off'}{' (permanent)' if show_hook_caption and permanent_hook_caption else ''}, subtitles={'on' if show_subtitles else 'off'}, align={caption_alignment} ({font_name}, size {round(font_size * scale_factor)}, bg={caption_bg_style})\n"
         f"  Hook Intro:  {hook_image.name if hook_image else f'still frame @ {still_ts:.2f}s'} (pos={hook_position}, no AI voiceover)\n"
         f"  Output:      {final_output}"
     )
@@ -585,7 +595,8 @@ def build_short(
                 if idx == 0 and show_hook_caption:
                     base_hk_txt = (hook_text or clean_txt).replace("\n", "\\N")
                     hk_txt = apply_text_case(base_hk_txt, hk_case)
-                    ev_lines.append(f"Dialogue: 0,{_ass_ts(st)},{_ass_ts(en)},Hook,,0,0,0,,{hk_txt}")
+                    layer = 1 if permanent_hook_caption else 0
+                    ev_lines.append(f"Dialogue: {layer},{_ass_ts(st)},{_ass_ts(en)},Hook,,0,0,0,,{hk_txt}")
                 else:
                     ev_lines.append(f"Dialogue: 0,{_ass_ts(st)},{_ass_ts(en)},Subtitle,,0,0,0,,{clean_txt}")
 
@@ -734,6 +745,7 @@ def main() -> None:
         help="Optional JSON dict overriding 0-3s hook caption styling independently from subtitles",
     )
     parser.add_argument("--no-hook-caption", action="store_true", default=False, help="Omit 0-3s opening hook caption")
+    parser.add_argument("--permanent-hook-caption", action="store_true", default=False, help="Keep opening hook caption visible for the full video duration")
     parser.add_argument("--no-subtitles", action="store_true", default=False, help="Omit 3s+ dialogue subtitles")
     parser.add_argument("--thumbnail-image", type=Path, default=None, help="Approved thumbnail image to normalize to 1080x1920 JPEG")
     parser.add_argument("--thumbnail-at", type=str, default=None, help="Timestamp in source for companion 1080x1920 JPEG thumbnail")
@@ -799,6 +811,7 @@ def main() -> None:
             quality=args.quality,
             show_hook_caption=not args.no_hook_caption,
             show_subtitles=not args.no_subtitles,
+            permanent_hook_caption=args.permanent_hook_caption,
             thumbnail_image=args.thumbnail_image.expanduser().resolve() if args.thumbnail_image else None,
             thumbnail_at=args.thumbnail_at,
         )

@@ -271,7 +271,13 @@ export function buildCliPreviewCommand(projectSlug: string, config: RenderConfig
     `--source "${config.sourcePath || 'source/video.mp4'}"`,
     `--range "${config.range}"`,
     `--quality ${config.quality}`,
-    ...(config.showHookCaption === false ? ['--no-hook-caption'] : [`--hook-text "${config.hookText.replace(/"/g, '\\"')}"`, `--hook-pos ${config.hookPosition ?? 'center'}`]),
+    ...(config.showHookCaption === false
+      ? ['--no-hook-caption']
+      : [
+          `--hook-text "${config.hookText.replace(/"/g, '\\"')}"`,
+          `--hook-pos ${config.hookPosition ?? 'center'}`,
+          ...(config.permanentHookCaption ? ['--permanent-hook-caption'] : []),
+        ]),
     ...(config.showSubtitles === false ? ['--no-subtitles'] : []),
   ];
 

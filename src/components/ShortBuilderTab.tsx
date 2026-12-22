@@ -237,6 +237,7 @@ export function ShortBuilderTab({
   };
 
   const showHookCaption = config.showHookCaption !== false;
+  const permanentHookCaption = Boolean(config.permanentHookCaption);
   const showSubtitles = config.showSubtitles !== false;
   const validRange = isValidTimeRange(config.range);
   const rangeTranscriptMatch = extractTranscriptForRange(
@@ -603,7 +604,7 @@ export function ShortBuilderTab({
                 Caption & Subtitles
               </h3>
               <p className="text-xs text-zinc-400">
-                Toggle and style the 0–3s opening caption and 3s+ dialogue subtitles independently.
+                Toggle, style, and keep the caption visible for either the 0–3s intro or the full video.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -657,7 +658,7 @@ export function ShortBuilderTab({
                   : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
-              Caption (0–3s Hook){showHookCaption ? '' : ' · Off'}
+              Caption ({permanentHookCaption ? 'Full Video' : '0–3s Hook'}){showHookCaption ? '' : ' · Off'}
             </button>
             <button
               type="button"
@@ -676,15 +677,60 @@ export function ShortBuilderTab({
           </div>
 
           {activeTextTab === 'caption' ? (
-            <div className="space-y-4" role="tabpanel" aria-label="Caption (0–3s Hook)">
+            <div className="space-y-4" role="tabpanel" aria-label="Caption Settings">
               {!showHookCaption ? (
                 <p
                   data-testid="hook-caption-off-notice"
                   className="rounded-md border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-400"
                 >
-                  Opening caption is turned off and will be omitted from the 0–3s intro and thumbnail.
+                  Opening caption is turned off and will be omitted from the video and thumbnail.
                 </p>
-              ) : null}
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">
+                      Caption Duration
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      {permanentHookCaption
+                        ? 'Stays on screen for the entire video instead of hiding after 3s.'
+                        : 'Shows only during the 0–3s still intro, then disappears.'}
+                    </div>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Caption duration"
+                    className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      data-testid="caption-duration-intro"
+                      aria-pressed={!permanentHookCaption}
+                      onClick={() => update({ permanentHookCaption: false })}
+                      className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        !permanentHookCaption
+                          ? 'bg-zinc-100 text-zinc-950'
+                          : 'text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      0–3s Intro
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="caption-duration-permanent"
+                      aria-pressed={permanentHookCaption}
+                      onClick={() => update({ permanentHookCaption: true })}
+                      className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        permanentHookCaption
+                          ? 'bg-amber-500 text-zinc-950 font-semibold'
+                          : 'text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      Permanent
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="space-y-3 rounded-md border border-zinc-800/80 bg-zinc-950/60 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-zinc-300">

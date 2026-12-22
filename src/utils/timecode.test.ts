@@ -134,6 +134,13 @@ test('validateBuildShortPayload and buildCliPreviewCommand handle text styling a
   assert.match(offCli, /--no-hook-caption/);
   assert.match(offCli, /--no-subtitles/);
   assert.doesNotMatch(offCli, /--hook-text/);
+  assert.doesNotMatch(offCli, /--permanent-hook-caption/);
+
+  const permanentCli = buildCliPreviewCommand('ep-42', {
+    ...validConfig,
+    permanentHookCaption: true,
+  });
+  assert.match(permanentCli, /--permanent-hook-caption/);
 });
 
 test('nextVersionedFilename appends (1) and increments strictly without overwriting old videos', () => {

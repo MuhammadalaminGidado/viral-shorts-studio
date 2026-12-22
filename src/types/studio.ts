@@ -173,6 +173,8 @@ export interface RenderConfig {
   hookStyle?: Partial<TextStyleConfig>;
   /** Toggle whether the 0-3s opening hook caption is burned into the preview and video */
   showHookCaption?: boolean;
+  /** Keep the opening hook caption visible permanently for the full video duration instead of hiding after 3s */
+  permanentHookCaption?: boolean;
   /** Toggle whether 3s+ dialogue subtitles are burned into the preview and video */
   showSubtitles?: boolean;
   /** Exact timestamp range the current srtContent was generated for (MM:SS-MM:SS) */

@@ -185,6 +185,7 @@ export const mockLocalStore = {
         captionMarginX: 48,
         hookPosition: 'top',
         showHookCaption: true,
+        permanentHookCaption: false,
         showSubtitles: true,
         srtContent: '',
         logoAssetId: readSharedAssets()[0]?.id,
@@ -506,7 +507,9 @@ export const mockLocalStore = {
           : `[${new Date().toLocaleTimeString()}] Shifting SRT cues +3.0s and burning captions (${config.font} ${config.fontSize}px, marginTop=${config.captionMarginTop})`,
         config.showHookCaption === false
           ? `[${new Date().toLocaleTimeString()}] Opening hook caption turned off`
-          : `[${new Date().toLocaleTimeString()}] Burning opening hook caption on 0–3s still intro`
+          : config.permanentHookCaption
+            ? `[${new Date().toLocaleTimeString()}] Keeping caption permanently visible for full video duration`
+            : `[${new Date().toLocaleTimeString()}] Burning opening hook caption on 0–3s still intro`
       );
       current.updatedAt = new Date().toISOString();
     }, 650);

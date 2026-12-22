@@ -404,6 +404,7 @@ def default_render_config(source: dict[str, Any] | None) -> dict[str, Any]:
         "captionMarginX": 48,
         "hookPosition": "top",
         "showHookCaption": True,
+        "permanentHookCaption": False,
         "showSubtitles": True,
         "srtRange": "",
         "srtContent": "",
@@ -822,6 +823,7 @@ class RenderConfigReq(BaseModel):
     hookPosition: Literal["auto", "top", "center", "bottom"] = "top"
     hookStyle: dict[str, Any] | None = None
     showHookCaption: bool = True
+    permanentHookCaption: bool = False
     showSubtitles: bool = True
     srtRange: str | None = None
     srtContent: str = ""
@@ -1872,8 +1874,11 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
         cmd.append("--italic")
     if not req.showHookCaption:
         cmd.append("--no-hook-caption")
-    elif req.hookText:
-        cmd.extend(["--hook-text", req.hookText])
+    else:
+        if req.hookText:
+            cmd.extend(["--hook-text", req.hookText])
+        if req.permanentHookCaption:
+            cmd.append("--permanent-hook-caption")
     if not req.showSubtitles:
         cmd.append("--no-subtitles")
     if req.hookStyle:

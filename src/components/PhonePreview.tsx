@@ -120,6 +120,7 @@ export function PhonePreview({
   );
 
   const showHookCaption = config.showHookCaption !== false;
+  const permanentHookCaption = Boolean(config.permanentHookCaption);
   const showSubtitles = config.showSubtitles !== false;
   const hookAsset = allAssets.find((a) => a.id === config.hookImageAssetId);
   const bgAsset = allAssets.find((a) => a.id === config.bgImageAssetId);
@@ -431,7 +432,9 @@ export function PhonePreview({
                     {renderedHookText}
                   </div>
                   <p className="mt-1.5 font-mono text-[10px] text-zinc-300 drop-shadow">
-                    Still Intro · Tension Riser + Bass Hit
+                    {permanentHookCaption
+                      ? 'Permanent Caption · Stays Full Video'
+                      : 'Still Intro · Tension Riser + Bass Hit'}
                   </p>
                 </div>
               </div>
@@ -445,6 +448,23 @@ export function PhonePreview({
           </div>
         ) : (
           <>
+            {/* Permanent Opening Caption (stays visible during 3s+ clip when enabled) */}
+            {showHookCaption && permanentHookCaption && config.hookText?.trim() ? (
+              <div
+                data-testid="preview-permanent-hook"
+                data-alignment={hookStyle.alignment}
+                className="absolute z-25 pointer-events-none"
+                style={introContainerStyle}
+              >
+                <div
+                  className="inline-block rounded px-2.5 py-1.5 max-w-full break-words"
+                  style={introTextStyle}
+                >
+                  {renderedHookText}
+                </div>
+              </div>
+            ) : null}
+
             {/* Positioned Subtitles (independent subtitleStyle in Top/Bottom BG bands) */}
             {showSubtitles ? (
               <div
