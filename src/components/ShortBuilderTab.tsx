@@ -247,11 +247,11 @@ export function ShortBuilderTab({
     3000
   );
   const hasRangeMismatch = Boolean(
-    showSubtitles &&
-      config.srtContent.trim() &&
-      config.srtRange &&
+    config.srtRange &&
       validRange &&
-      !rangesMatch(config.srtRange, config.range)
+      !rangesMatch(config.srtRange, config.range) &&
+      (Boolean(config.youtubeTitle?.trim()) ||
+        (showSubtitles && Boolean(config.srtContent.trim())))
   );
   const parsedCueCount = parseSrt(config.srtContent).length;
 
@@ -268,10 +268,13 @@ export function ShortBuilderTab({
     setRangeCaptionError(null);
     setRangeCaptionStatus(null);
     try {
+      const matchedClip = project.analyzedClips.find((c) =>
+        rangesMatch(c.range, config.range)
+      );
       const result = await onGenerateCaptionsForRange({
         range: config.range.trim(),
-        clipTitle: config.youtubeTitle || project.title,
-        hookCaption: config.hookText,
+        clipTitle: matchedClip?.title,
+        hookCaption: matchedClip?.hookCaption,
         bypassCache,
       });
       const cueCount = parseSrt(result.srtContent).length;
@@ -279,16 +282,16 @@ export function ShortBuilderTab({
         srtContent: result.srtContent,
         srtRange: result.range,
         showSubtitles: true,
-        youtubeTitle: config.youtubeTitle || result.title,
-        youtubeDescription: config.youtubeDescription || result.description,
+        youtubeTitle: result.title || config.youtubeTitle,
+        youtubeDescription: result.description || config.youtubeDescription,
         hashtags:
-          config.hashtags && config.hashtags.length > 0 ? config.hashtags : result.hashtags,
+          result.hashtags && result.hashtags.length > 0 ? result.hashtags : config.hashtags,
       });
       setSrtExpanded(true);
       setRangeCaptionStatus(
         result.cached && result.tokensSaved
-          ? `Loaded ${cueCount} cues for ${result.range} from cache · saved ~${result.tokensSaved.toLocaleString()} tokens`
-          : `Generated ${cueCount} synced cues from ${result.range} (${result.lineCount} transcript line${result.lineCount === 1 ? '' : 's'}).`
+          ? `Synced title & ${cueCount} cues for ${result.range} from cache · saved ~${result.tokensSaved.toLocaleString()} tokens`
+          : `Synced title & ${cueCount} cues from ${result.range} (${result.lineCount} transcript line${result.lineCount === 1 ? '' : 's'}).`
       );
       setRequestedPhase((prev) => ({
         phase: 'clip',
@@ -492,7 +495,17 @@ export function ShortBuilderTab({
                 value={config.range}
                 onChange={(e) => {
                   setRangeCaptionStatus(null);
-                  update({ range: e.target.value });
+                  const nextRange = e.target.value;
+                  const existingBoundRange =
+                    config.srtRange ||
+                    ((config.srtContent.trim() || config.youtubeTitle?.trim()) &&
+                    isValidTimeRange(config.range)
+                      ? config.range
+                      : undefined);
+                  update({
+                    range: nextRange,
+                    ...(existingBoundRange ? { srtRange: existingBoundRange } : {}),
+                  });
                 }}
                 placeholder="04:12-04:47"
                 className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
@@ -506,7 +519,7 @@ export function ShortBuilderTab({
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-950/20 px-3 py-2 text-xs text-amber-200"
             >
               <span>
-                Current subtitles were generated for{' '}
+                Current title & subtitles were generated for{' '}
                 <span className="font-mono text-amber-300">{config.srtRange}</span> — regenerate
                 for <span className="font-mono text-amber-300">{config.range}</span> to stay in sync.
               </span>
@@ -1469,6 +1482,34 @@ export function ShortBuilderTab({
             ))}
           </div>
         ) : null}
+
+        {/* Editable YouTube Shorts Title bound to this Short */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="studio-youtube-title"
+              className="text-[11px] font-medium text-zinc-300"
+            >
+              YouTube Shorts Title
+            </label>
+            <span
+              className={`font-mono text-[10px] tabular-nums ${
+                (config.youtubeTitle || '').length > 60 ? 'text-red-400' : 'text-zinc-500'
+              }`}
+            >
+              {(config.youtubeTitle || '').length}/60
+            </span>
+          </div>
+          <input
+            id="studio-youtube-title"
+            data-testid="studio-youtube-title-input"
+            type="text"
+            value={config.youtubeTitle}
+            onChange={(e) => update({ youtubeTitle: e.target.value })}
+            placeholder="Title matched to selected clip range"
+            className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-amber-500 focus:outline-none"
+          />
+        </div>
 
         <div
           data-testid="next-output-filename"

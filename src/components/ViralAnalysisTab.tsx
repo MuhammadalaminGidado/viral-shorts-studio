@@ -140,22 +140,25 @@ export function ViralAnalysisTab({
     project.analyzedClips[0]?.id ?? 'custom'
   );
 
-  const activeBundle =
-    project.captionsByClip[selectedClipId] ??
-    Object.values(project.captionsByClip)[0] ??
-    null;
+  const initialClip = project.analyzedClips[0] ?? null;
+  const activeBundle = project.captionsByClip[selectedClipId] ?? null;
 
   const [srtContent, setSrtContent] = useState(
-    activeBundle?.srtContent ?? project.savedRenderConfig.srtContent ?? ''
+    activeBundle?.srtContent ?? (initialClip ? '' : project.savedRenderConfig.srtContent ?? '')
   );
   const [ytTitle, setYtTitle] = useState(
-    activeBundle?.title ?? project.savedRenderConfig.youtubeTitle ?? ''
+    activeBundle?.title ??
+      (initialClip ? initialClip.title.slice(0, 60) : project.savedRenderConfig.youtubeTitle ?? '')
   );
   const [ytDescription, setYtDescription] = useState(
-    activeBundle?.description ?? project.savedRenderConfig.youtubeDescription ?? ''
+    activeBundle?.description ??
+      (initialClip ? resolveClipTagline(initialClip) : project.savedRenderConfig.youtubeDescription ?? '')
   );
   const [hashtagsText, setHashtagsText] = useState(
-    (activeBundle?.hashtags ?? project.savedRenderConfig.hashtags ?? ['#Shorts']).join(' ')
+    (
+      activeBundle?.hashtags ??
+      (initialClip ? ['#Shorts'] : project.savedRenderConfig.hashtags ?? ['#Shorts'])
+    ).join(' ')
   );
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -228,18 +231,26 @@ export function ViralAnalysisTab({
   useEffect(() => {
     setTranscript(project.transcript || '');
     setYoutubeUrl(project.youtubeUrl || '');
-    const firstClipId = project.analyzedClips[0]?.id ?? 'custom';
+    const firstClip = project.analyzedClips[0] ?? null;
+    const firstClipId = firstClip?.id ?? 'custom';
     setSelectedClipId(firstClipId);
-    const bundle =
-      project.captionsByClip[firstClipId] ??
-      Object.values(project.captionsByClip)[0];
-    setSrtContent(bundle?.srtContent ?? project.savedRenderConfig.srtContent ?? '');
-    setYtTitle(bundle?.title ?? project.savedRenderConfig.youtubeTitle ?? '');
+    const bundle = project.captionsByClip[firstClipId] ?? null;
+    setSrtContent(
+      bundle?.srtContent ?? (firstClip ? '' : project.savedRenderConfig.srtContent ?? '')
+    );
+    setYtTitle(
+      bundle?.title ??
+        (firstClip ? firstClip.title.slice(0, 60) : project.savedRenderConfig.youtubeTitle ?? '')
+    );
     setYtDescription(
-      bundle?.description ?? project.savedRenderConfig.youtubeDescription ?? ''
+      bundle?.description ??
+        (firstClip ? resolveClipTagline(firstClip) : project.savedRenderConfig.youtubeDescription ?? '')
     );
     setHashtagsText(
-      (bundle?.hashtags ?? project.savedRenderConfig.hashtags ?? ['#Shorts']).join(' ')
+      (
+        bundle?.hashtags ??
+        (firstClip ? ['#Shorts'] : project.savedRenderConfig.hashtags ?? ['#Shorts'])
+      ).join(' ')
     );
   }, [project.id]);
 
@@ -249,7 +260,7 @@ export function ViralAnalysisTab({
     }
   }, [project.transcript]);
 
-  // Sync editor when captionsByClip updates for selected clip
+  // Sync editor strictly to selected clip — never leave another clip's title or SRT behind
   useEffect(() => {
     const bundle = project.captionsByClip[selectedClipId];
     if (bundle) {
@@ -257,8 +268,16 @@ export function ViralAnalysisTab({
       setYtTitle(bundle.title);
       setYtDescription(bundle.description);
       setHashtagsText(bundle.hashtags.join(' '));
+      return;
     }
-  }, [project.captionsByClip, selectedClipId]);
+    const clip = project.analyzedClips.find((c) => c.id === selectedClipId);
+    if (clip) {
+      setSrtContent('');
+      setYtTitle(clip.title.slice(0, 60));
+      setYtDescription(resolveClipTagline(clip));
+      setHashtagsText('#Shorts');
+    }
+  }, [project.captionsByClip, project.analyzedClips, selectedClipId]);
 
   const parsedCues = parseSrt(srtContent);
   const selectedClip = project.analyzedClips.find((c) => c.id === selectedClipId);
@@ -1149,6 +1168,11 @@ export function ViralAnalysisTab({
                 SRT Cue Editor & Shorts Metadata
               </h3>
               <p className="mt-0.5 text-xs text-zinc-400">
+                {selectedClip ? (
+                  <>
+                    Editing <span className="font-mono text-zinc-200">#{selectedClip.rank} · {selectedClip.range}</span> —{' '}
+                  </>
+                ) : null}
                 Dialogue starts at <span className="font-mono text-zinc-200">00:00:00,000</span>{' '}
                 — renderer auto-shifts <span className="font-mono text-amber-400">+3.0s</span> after still intro.
               </p>

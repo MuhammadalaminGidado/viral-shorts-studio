@@ -207,7 +207,10 @@ function StudioWorkspace() {
       ? extractTranscriptForRange(activeProject.transcript, clip.range, 3, 3000)
       : null;
     const transcriptContext =
-      rangeMatch?.excerpt?.trim() || clip.transcriptExcerpt?.trim() || clip.hookMechanism;
+      (rangeMatch?.exactWindowMatched ? rangeMatch.excerpt.trim() : '') ||
+      clip.transcriptExcerpt?.trim() ||
+      rangeMatch?.excerpt?.trim() ||
+      clip.hookMechanism;
 
     const generated = await generateCaptionsMutation.mutateAsync({
       clipRange: clip.range,
@@ -264,8 +267,8 @@ function StudioWorkspace() {
 
     const generated = await generateCaptionsMutation.mutateAsync({
       clipRange: cleanRange,
-      clipTitle: opts.clipTitle || activeProject.title,
-      hookCaption: opts.hookCaption || '',
+      clipTitle: opts.clipTitle?.trim() || '',
+      hookCaption: opts.hookCaption?.trim() || '',
       transcriptContext,
       bypassCache: opts.bypassCache,
       strictRange: true,

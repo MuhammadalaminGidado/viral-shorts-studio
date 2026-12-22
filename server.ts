@@ -67,8 +67,8 @@ const DISK_CHUNK_SECONDS = 300;
 const TRANSCRIPTION_CONCURRENCY = 3;
 
 const aiTokenCache = new AiTokenCache();
-const ANALYZE_CACHE_VERSION = 'analyze-v2';
-const CAPTIONS_CACHE_VERSION = 'captions-v3';
+const ANALYZE_CACHE_VERSION = 'analyze-v3';
+const CAPTIONS_CACHE_VERSION = 'captions-v4';
 const TRANSCRIBE_CACHE_VERSION = 'transcribe-v2';
 
 function formatOffsetTag(seconds: number): string {
@@ -322,9 +322,11 @@ Strict requirements:
 - Each moment MUST be between 15 and 55 seconds long.
 - Provide exact "MM:SS-MM:SS" range matching timestamps in the transcript (or realistic timestamps if only URL/notes are provided).
 - Rank moments from 1 (highest viral potential) to N, with viralScore from 0 to 100.
+- transcriptExcerpt: copy the key verbatim spoken lines from inside ONLY that exact "MM:SS-MM:SS" range.
+- title: concise YouTube Shorts title (under 60 characters) strictly grounded in what is actually said in transcriptExcerpt for that exact range. NEVER invent claims, exaggerate beyond the dialogue, use a generic full-video title, or reference topics spoken outside that window.
 - hookMechanism: concise explanation (1-2 sentences) of the psychological retention trigger (curiosity gap, contrarian claim, high-stakes confession, pattern interrupt, etc.).
-- hookCaption: a spoiler-free 3 to 8 word opening hook burned onto the 3.0s still-image intro before dialogue starts. NEVER spoil the punchline.
-- tagline: a punchy 1-sentence editorial tagline (10 to 20 words) summarizing why this moment matters and grabs viewers, distinct from both title and hookCaption.`;
+- hookCaption: a spoiler-free 3 to 8 word opening hook burned onto the 3.0s still-image intro before dialogue starts, matching the actual subject of that clip. NEVER spoil the punchline or reference other segments.
+- tagline: a punchy 1-sentence editorial tagline (10 to 20 words) summarizing why this specific moment matters and grabs viewers, distinct from both title and hookCaption and faithful to transcriptExcerpt.`;
 
       const promptParts = [
         cleanTitle ? `Project Title: ${cleanTitle}` : '',
@@ -388,6 +390,7 @@ Strict requirements:
                             'viralScore',
                             'hookMechanism',
                             'hookCaption',
+                            'transcriptExcerpt',
                           ],
                         },
                       },
@@ -511,8 +514,9 @@ Generate:
    - Align timestamps by subtracting the clip start time from the transcript's [MM:SS] markers so dialogue starts at 00:00:00,000 (NOT at the source video's absolute timestamp and NOT at 00:00:03,000, because build_short.py automatically shifts captions +3.0s after the still-image intro).
    - Keep cue timings strictly within ${durationLabel}, sequential, and non-overlapping.
 2. title: High-CTR YouTube Shorts title strictly under 60 characters.
-3. description: Concise 1-2 sentence YouTube Shorts description summarizing the takeaway without spoilers.
-4. hashtags: Array of 5 to 8 relevant hashtags, ALWAYS including "#Shorts".`;
+   STRICT GROUNDING RULE: Derive the title, description, and hashtags EXCLUSIVELY from the verbatim transcript spoken inside the selected Clip Range (${cleanRange}). Do NOT reuse a full-video title, do NOT invent facts/numbers/claims not said in the transcript, and ignore any topic hint if it does not match the actual spoken words.
+3. description: Concise 1-2 sentence YouTube Shorts description summarizing the actual takeaway spoken in this range without spoilers.
+4. hashtags: Array of 5 to 8 relevant hashtags grounded in the actual clip dialogue, ALWAYS including "#Shorts".`;
 
       const cleanTitle = (clipTitle ?? '').trim();
       const cleanHook = (hookCaption ?? '').trim();
@@ -522,9 +526,9 @@ Generate:
         rangeMatch.durationSeconds > 0
           ? `Exact Clip Duration: ${rangeMatch.durationSeconds}s (clip-relative SRT must span 00:00:00,000 up to ~${formatOffsetTag(Math.floor(rangeMatch.durationSeconds))},000)`
           : '',
-        cleanTitle ? `Clip Topic: ${cleanTitle}` : '',
-        cleanHook ? `Opening Still Hook: ${cleanHook}` : '',
-        `Verbatim Transcript for Range:\n${compactContext}`,
+        `Verbatim Transcript for Range (PRIMARY SOURCE OF TRUTH):\n${compactContext}`,
+        cleanTitle ? `Optional Prior Label (ignore if it disagrees with the transcript above): ${cleanTitle}` : '',
+        cleanHook ? `Optional Opening Hook (ignore if it disagrees with the transcript above): ${cleanHook}` : '',
       ]
         .filter(Boolean)
         .join('\n\n');
