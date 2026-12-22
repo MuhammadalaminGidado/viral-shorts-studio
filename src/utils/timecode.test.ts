@@ -122,6 +122,18 @@ test('validateBuildShortPayload and buildCliPreviewCommand handle text styling a
   };
   const errors = validateBuildShortPayload(broken);
   assert.equal(errors.length, 4);
+
+  const toggledOffConfig: RenderConfig = {
+    ...validConfig,
+    hookText: '',
+    showHookCaption: false,
+    showSubtitles: false,
+  };
+  assert.deepEqual(validateBuildShortPayload(toggledOffConfig), []);
+  const offCli = buildCliPreviewCommand('ep-42', toggledOffConfig);
+  assert.match(offCli, /--no-hook-caption/);
+  assert.match(offCli, /--no-subtitles/);
+  assert.doesNotMatch(offCli, /--hook-text/);
 });
 
 test('nextVersionedFilename appends (1) and increments strictly without overwriting old videos', () => {

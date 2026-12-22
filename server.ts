@@ -19,7 +19,8 @@ import { computeChunkedTranscriptionProgress } from './src/utils/processProgress
 import { runWithConcurrency } from './src/utils/asyncPool';
 import {
   compactTranscriptForAnalysis,
-  sliceTranscriptForRange,
+  extractTranscriptForRange,
+  normalizeRangeSrt,
 } from './src/utils/transcriptContext';
 import {
   buildDiskFingerprint,
@@ -67,7 +68,7 @@ const TRANSCRIPTION_CONCURRENCY = 3;
 
 const aiTokenCache = new AiTokenCache();
 const ANALYZE_CACHE_VERSION = 'analyze-v2';
-const CAPTIONS_CACHE_VERSION = 'captions-v2';
+const CAPTIONS_CACHE_VERSION = 'captions-v3';
 const TRANSCRIBE_CACHE_VERSION = 'transcribe-v2';
 
 function formatOffsetTag(seconds: number): string {
@@ -457,12 +458,22 @@ Strict requirements:
   // 2. Synced SRT & YouTube Shorts Metadata Generation
   app.post('/api/ai/captions', async (req, res) => {
     try {
-      const { clipRange, clipTitle, hookCaption, transcriptContext, bypassCache } = req.body as {
+      const {
+        clipRange,
+        clipTitle,
+        hookCaption,
+        transcriptContext,
+        bypassCache,
+        strictRange,
+        padSeconds,
+      } = req.body as {
         clipRange?: string;
         clipTitle?: string;
         hookCaption?: string;
         transcriptContext?: string;
         bypassCache?: boolean;
+        strictRange?: boolean;
+        padSeconds?: number;
       };
 
       if (!clipRange || !transcriptContext?.trim()) {
@@ -473,31 +484,47 @@ Strict requirements:
       }
 
       const ai = getAiClient();
+      const cleanRange = clipRange.trim();
+      const effectivePad =
+        typeof padSeconds === 'number' && Number.isFinite(padSeconds)
+          ? Math.max(0, Math.min(20, padSeconds))
+          : strictRange
+            ? 2
+            : 3;
+      const rangeMatch = extractTranscriptForRange(
+        transcriptContext,
+        cleanRange,
+        effectivePad,
+        3000
+      );
+      const compactContext = rangeMatch.excerpt;
+      const durationLabel =
+        rangeMatch.durationSeconds > 0
+          ? `${rangeMatch.durationSeconds} seconds (00:00:00,000 to ${formatOffsetTag(Math.floor(rangeMatch.durationSeconds))},000)`
+          : 'matching the selected clip range';
 
-      const systemInstruction = `You are a YouTube Shorts captioning and packaging specialist.
+      const systemInstruction = `You are a verbatim YouTube Shorts captioning and packaging specialist.
 Generate:
 1. srtContent: Valid .srt subtitle text with crisp short cues (2-7 words per cue) for fast mobile reading.
-   CRITICAL: Dialogue timestamps MUST start at 00:00:00,000 (not 00:00:03,000), because build_short.py automatically shifts captions +3.0s after the still-image intro.
-   Make cue timings cover the clip duration smoothly without overlaps.
+   STRICT ACCURACY RULES:
+   - Use ONLY spoken dialogue that belongs inside the selected Clip Range (${cleanRange}). Do NOT include lines from before the start or after the end timestamp, and NEVER invent or paraphrase words.
+   - Align timestamps by subtracting the clip start time from the transcript's [MM:SS] markers so dialogue starts at 00:00:00,000 (NOT at the source video's absolute timestamp and NOT at 00:00:03,000, because build_short.py automatically shifts captions +3.0s after the still-image intro).
+   - Keep cue timings strictly within ${durationLabel}, sequential, and non-overlapping.
 2. title: High-CTR YouTube Shorts title strictly under 60 characters.
 3. description: Concise 1-2 sentence YouTube Shorts description summarizing the takeaway without spoilers.
 4. hashtags: Array of 5 to 8 relevant hashtags, ALWAYS including "#Shorts".`;
 
-      const compactContext = sliceTranscriptForRange(
-        transcriptContext,
-        clipRange,
-        25,
-        3000
-      );
-      const cleanRange = clipRange.trim();
       const cleanTitle = (clipTitle ?? '').trim();
       const cleanHook = (hookCaption ?? '').trim();
 
       const inputPrompt = [
-        `Clip Range: ${cleanRange}`,
+        `Selected Clip Range: ${cleanRange}`,
+        rangeMatch.durationSeconds > 0
+          ? `Exact Clip Duration: ${rangeMatch.durationSeconds}s (clip-relative SRT must span 00:00:00,000 up to ~${formatOffsetTag(Math.floor(rangeMatch.durationSeconds))},000)`
+          : '',
         cleanTitle ? `Clip Topic: ${cleanTitle}` : '',
         cleanHook ? `Opening Still Hook: ${cleanHook}` : '',
-        `Transcript Excerpt / Context:\n${compactContext}`,
+        `Verbatim Transcript for Range:\n${compactContext}`,
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -510,6 +537,7 @@ Generate:
           clipTitle: cleanTitle,
           hookCaption: cleanHook,
           transcriptContext: compactContext,
+          effectivePad,
         },
       });
 
@@ -560,8 +588,10 @@ Generate:
             hashtags.unshift('#Shorts');
           }
 
+          const normalizedSrt = normalizeRangeSrt(parsed.srtContent ?? '', cleanRange);
+
           const bundle = {
-            srtContent: parsed.srtContent ?? '',
+            srtContent: normalizedSrt,
             title: (parsed.title ?? clipTitle ?? 'Untitled Short').slice(0, 59),
             description: parsed.description ?? '',
             hashtags: hashtags.slice(0, 8),

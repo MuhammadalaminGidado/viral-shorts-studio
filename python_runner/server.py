@@ -403,6 +403,9 @@ def default_render_config(source: dict[str, Any] | None) -> dict[str, Any]:
         "captionAlignment": 8,
         "captionMarginX": 48,
         "hookPosition": "top",
+        "showHookCaption": True,
+        "showSubtitles": True,
+        "srtRange": "",
         "srtContent": "",
         "logoPos": "bottom-center",
         "logoWidth": 260,
@@ -815,6 +818,9 @@ class RenderConfigReq(BaseModel):
     captionMarginX: int = 48
     hookPosition: Literal["auto", "top", "center", "bottom"] = "top"
     hookStyle: dict[str, Any] | None = None
+    showHookCaption: bool = True
+    showSubtitles: bool = True
+    srtRange: str | None = None
     srtContent: str = ""
     logoAssetId: str | None = None
     logoPath: str | None = None
@@ -1722,8 +1728,8 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
     safe_tag = re.sub(r"[^0-9A-Za-z_-]+", "_", req.range.strip()).strip("_") or "clip"
     srt_stem = re.sub(r"[^0-9A-Za-z_()-]+", "_", Path(out_name).stem).strip("_") or f"render_{safe_tag}"
     srt_path = pdir / "captions" / f"{srt_stem}.srt"
-    srt_text = req.srtContent.strip() or "1\n00:00:00,000 --> 00:00:03,000\nWatch this\n"
-    srt_path.write_text(srt_text + "\n", encoding="utf-8")
+    srt_text = req.srtContent.strip() if req.showSubtitles else ""
+    srt_path.write_text((srt_text + "\n") if srt_text else "", encoding="utf-8")
 
     meta = read_meta(pdir)
     source_meta = meta.get("source") or {}
@@ -1795,8 +1801,12 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
 
     if req.fontItalic:
         cmd.append("--italic")
-    if req.hookText:
+    if not req.showHookCaption:
+        cmd.append("--no-hook-caption")
+    elif req.hookText:
         cmd.extend(["--hook-text", req.hookText])
+    if not req.showSubtitles:
+        cmd.append("--no-subtitles")
     if req.hookStyle:
         cmd.extend(["--hook-style-json", json.dumps(req.hookStyle)])
     if req.introMode == "image":

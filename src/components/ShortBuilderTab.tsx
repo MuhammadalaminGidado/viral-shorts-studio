@@ -4,10 +4,14 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Eye,
+  EyeOff,
   Image as ImageIcon,
+  Loader2,
   Maximize2,
   Play,
   Plus,
+  Sparkles,
   Terminal,
   Trash2,
   Upload,
@@ -32,13 +36,31 @@ import {
 import {
   buildCliPreviewCommand,
   buildRenderBaseFilename,
+  isValidTimeRange,
   nextVersionedFilename,
+  parseSrt,
   validateBuildShortPayload,
 } from '../utils/timecode';
+import {
+  extractTranscriptForRange,
+  rangesMatch,
+} from '../utils/transcriptContext';
 import { PhonePreview } from './PhonePreview';
 import { ProcessProgressBar } from './ProcessProgressBar';
 import { TextStyleEditor } from './TextStyleEditor';
 import { ThumbnailPreviewModal } from './ThumbnailPreviewModal';
+
+interface GeneratedRangeCaptionsResult {
+  srtContent: string;
+  title: string;
+  description: string;
+  hashtags: string[];
+  range: string;
+  cached?: boolean;
+  tokensSaved?: number;
+  lineCount: number;
+  exactWindowMatched: boolean;
+}
 
 interface ShortBuilderTabProps {
   project: ProjectData;
@@ -47,6 +69,13 @@ interface ShortBuilderTabProps {
   activeJob: RenderJob | null;
   isStartingRender: boolean;
   renderError: string | null;
+  isGeneratingCaptions?: boolean;
+  onGenerateCaptionsForRange?: (opts: {
+    range: string;
+    clipTitle?: string;
+    hookCaption?: string;
+    bypassCache?: boolean;
+  }) => Promise<GeneratedRangeCaptionsResult>;
   onChangeConfig: (next: RenderConfig) => void;
   onRenderShort: (config: RenderConfig) => void;
   onViewOutputs: () => void;
@@ -67,6 +96,8 @@ export function ShortBuilderTab({
   activeJob,
   isStartingRender,
   renderError,
+  isGeneratingCaptions = false,
+  onGenerateCaptionsForRange,
   onChangeConfig,
   onRenderShort,
   onViewOutputs,
@@ -83,6 +114,8 @@ export function ShortBuilderTab({
   const [selectedPreviewThumb, setSelectedPreviewThumb] = useState<string>('auto');
   const [customThumbnailUrl, setCustomThumbnailUrl] = useState<string | null>(null);
   const [thumbnailModalOpen, setThumbnailModalOpen] = useState(false);
+  const [rangeCaptionError, setRangeCaptionError] = useState<string | null>(null);
+  const [rangeCaptionStatus, setRangeCaptionStatus] = useState<string | null>(null);
   const customThumbInputRef = useRef<HTMLInputElement | null>(null);
 
   // Sync when parent pushes a new clip/config into Studio
@@ -94,6 +127,8 @@ export function ShortBuilderTab({
     setSelectedPreviewThumb('auto');
     setCustomThumbnailUrl(null);
     setThumbnailModalOpen(false);
+    setRangeCaptionError(null);
+    setRangeCaptionStatus(null);
   }, [project.id]);
 
   const update = (patch: Partial<RenderConfig>) => {
@@ -197,6 +232,70 @@ export function ShortBuilderTab({
       phase: tab === 'caption' ? 'thumbnail' : 'clip',
       nonce: (prev?.nonce ?? 0) + 1,
     }));
+  };
+
+  const showHookCaption = config.showHookCaption !== false;
+  const showSubtitles = config.showSubtitles !== false;
+  const validRange = isValidTimeRange(config.range);
+  const rangeTranscriptMatch = extractTranscriptForRange(
+    project.transcript || '',
+    config.range,
+    3,
+    3000
+  );
+  const hasRangeMismatch = Boolean(
+    showSubtitles &&
+      config.srtContent.trim() &&
+      config.srtRange &&
+      validRange &&
+      !rangesMatch(config.srtRange, config.range)
+  );
+  const parsedCueCount = parseSrt(config.srtContent).length;
+
+  const handleGenerateFromSelectedRange = async (bypassCache?: boolean) => {
+    if (!onGenerateCaptionsForRange) return;
+    if (!validRange) {
+      setRangeCaptionError('Enter a valid Clip Range (MM:SS-MM:SS) before generating captions.');
+      return;
+    }
+    if (!project.transcript?.trim()) {
+      setRangeCaptionError('Add or transcribe a video transcript in Analysis first.');
+      return;
+    }
+    setRangeCaptionError(null);
+    setRangeCaptionStatus(null);
+    try {
+      const result = await onGenerateCaptionsForRange({
+        range: config.range.trim(),
+        clipTitle: config.youtubeTitle || project.title,
+        hookCaption: config.hookText,
+        bypassCache,
+      });
+      const cueCount = parseSrt(result.srtContent).length;
+      update({
+        srtContent: result.srtContent,
+        srtRange: result.range,
+        showSubtitles: true,
+        youtubeTitle: config.youtubeTitle || result.title,
+        youtubeDescription: config.youtubeDescription || result.description,
+        hashtags:
+          config.hashtags && config.hashtags.length > 0 ? config.hashtags : result.hashtags,
+      });
+      setSrtExpanded(true);
+      setRangeCaptionStatus(
+        result.cached && result.tokensSaved
+          ? `Loaded ${cueCount} cues for ${result.range} from cache · saved ~${result.tokensSaved.toLocaleString()} tokens`
+          : `Generated ${cueCount} synced cues from ${result.range} (${result.lineCount} transcript line${result.lineCount === 1 ? '' : 's'}).`
+      );
+      setRequestedPhase((prev) => ({
+        phase: 'clip',
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    } catch (err) {
+      setRangeCaptionError(
+        err instanceof Error ? err.message : 'Could not generate captions for this range.'
+      );
+    }
   };
 
   const allAssets = [...project.assets, ...sharedAssets];
@@ -343,22 +442,68 @@ export function ShortBuilderTab({
             </div>
 
             <div className="sm:col-span-5">
-              <label
-                htmlFor="studio-range-input"
-                className="block text-xs font-medium text-zinc-300 mb-1.5"
-              >
-                Clip Range (MM:SS-MM:SS)
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="studio-range-input"
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  Clip Range (MM:SS-MM:SS)
+                </label>
+                {onGenerateCaptionsForRange ? (
+                  <button
+                    type="button"
+                    data-testid="range-generate-captions-btn"
+                    disabled={isGeneratingCaptions || !validRange || !project.transcript?.trim()}
+                    onClick={() => void handleGenerateFromSelectedRange()}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-400 hover:text-amber-300 disabled:text-zinc-500 disabled:opacity-60 whitespace-nowrap shrink-0"
+                    title="Generate synced subtitles directly from this timestamp range"
+                  >
+                    {isGeneratingCaptions ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3 w-3" />
+                    )}
+                    <span>{isGeneratingCaptions ? 'Generating...' : 'Sync Captions'}</span>
+                  </button>
+                ) : null}
+              </div>
               <input
                 id="studio-range-input"
                 type="text"
                 value={config.range}
-                onChange={(e) => update({ range: e.target.value })}
+                onChange={(e) => {
+                  setRangeCaptionStatus(null);
+                  update({ range: e.target.value });
+                }}
                 placeholder="04:12-04:47"
                 className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 focus:border-amber-500 focus:outline-none"
               />
             </div>
           </div>
+
+          {hasRangeMismatch ? (
+            <div
+              data-testid="range-mismatch-warning"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-950/20 px-3 py-2 text-xs text-amber-200"
+            >
+              <span>
+                Current subtitles were generated for{' '}
+                <span className="font-mono text-amber-300">{config.srtRange}</span> — regenerate
+                for <span className="font-mono text-amber-300">{config.range}</span> to stay in sync.
+              </span>
+              {onGenerateCaptionsForRange ? (
+                <button
+                  type="button"
+                  disabled={isGeneratingCaptions || !validRange || !project.transcript?.trim()}
+                  onClick={() => void handleGenerateFromSelectedRange()}
+                  className="inline-flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>Regenerate for Range</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
           <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs font-medium text-zinc-300">9:16 Background</span>
@@ -434,53 +579,94 @@ export function ShortBuilderTab({
 
         {/* 2. Separate Caption & Subtitles Editor */}
         <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-zinc-100">
                 Caption & Subtitles
               </h3>
               <p className="text-xs text-zinc-400">
-                Style the 0–3s opening caption and 3s+ dialogue subtitles independently.
+                Toggle and style the 0–3s opening caption and 3s+ dialogue subtitles independently.
               </p>
             </div>
-            <div
-              role="tablist"
-              aria-label="Text layer editor"
-              className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5"
-            >
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                role="tab"
-                aria-selected={activeTextTab === 'caption'}
-                data-testid="tab-caption-editor"
-                onClick={() => switchTextTab('caption')}
-                className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  activeTextTab === 'caption'
-                    ? 'bg-amber-500 text-zinc-950 font-semibold'
-                    : 'text-zinc-400 hover:text-zinc-100'
+                role="switch"
+                aria-checked={showHookCaption}
+                data-testid="toggle-hook-caption"
+                onClick={() => update({ showHookCaption: !showHookCaption })}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  showHookCaption
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                Caption (0–3s Hook)
+                {showHookCaption ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                <span>Caption {showHookCaption ? 'On' : 'Off'}</span>
               </button>
               <button
                 type="button"
-                role="tab"
-                aria-selected={activeTextTab === 'subtitles'}
-                data-testid="tab-subtitles-editor"
-                onClick={() => switchTextTab('subtitles')}
-                className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  activeTextTab === 'subtitles'
-                    ? 'bg-amber-500 text-zinc-950 font-semibold'
-                    : 'text-zinc-400 hover:text-zinc-100'
+                role="switch"
+                aria-checked={showSubtitles}
+                data-testid="toggle-subtitles"
+                onClick={() => update({ showSubtitles: !showSubtitles })}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  showSubtitles
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                Subtitles (3s+ Dialogue)
+                {showSubtitles ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                <span>Subtitles {showSubtitles ? 'On' : 'Off'}</span>
               </button>
             </div>
           </div>
 
+          <div
+            role="tablist"
+            aria-label="Text layer editor"
+            className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTextTab === 'caption'}
+              data-testid="tab-caption-editor"
+              onClick={() => switchTextTab('caption')}
+              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeTextTab === 'caption'
+                  ? 'bg-amber-500 text-zinc-950 font-semibold'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              Caption (0–3s Hook){showHookCaption ? '' : ' · Off'}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTextTab === 'subtitles'}
+              data-testid="tab-subtitles-editor"
+              onClick={() => switchTextTab('subtitles')}
+              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeTextTab === 'subtitles'
+                  ? 'bg-amber-500 text-zinc-950 font-semibold'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              Subtitles (3s+ Dialogue){showSubtitles ? '' : ' · Off'}
+            </button>
+          </div>
+
           {activeTextTab === 'caption' ? (
             <div className="space-y-4" role="tabpanel" aria-label="Caption (0–3s Hook)">
+              {!showHookCaption ? (
+                <p
+                  data-testid="hook-caption-off-notice"
+                  className="rounded-md border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-400"
+                >
+                  Opening caption is turned off and will be omitted from the 0–3s intro and thumbnail.
+                </p>
+              ) : null}
               <div className="space-y-3 rounded-md border border-zinc-800/80 bg-zinc-950/60 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-zinc-300">
@@ -597,6 +783,72 @@ export function ShortBuilderTab({
             </div>
           ) : (
             <div className="space-y-4" role="tabpanel" aria-label="Subtitles (3s+ Dialogue)">
+              {!showSubtitles ? (
+                <p
+                  data-testid="subtitles-off-notice"
+                  className="rounded-md border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-400"
+                >
+                  Dialogue subtitles are turned off and will be omitted from the rendered video.
+                </p>
+              ) : null}
+
+              {onGenerateCaptionsForRange ? (
+                <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-medium text-zinc-200">
+                        Generate from Selected Range ({config.range || 'none'})
+                      </div>
+                      <p className="text-[11px] text-zinc-400">
+                        {!project.transcript?.trim()
+                          ? 'No transcript saved yet — transcribe or paste a transcript in Analysis first.'
+                          : !validRange
+                            ? 'Enter a valid MM:SS-MM:SS range above.'
+                            : `${rangeTranscriptMatch.lineCount} transcript line${rangeTranscriptMatch.lineCount === 1 ? '' : 's'} matched (${rangeTranscriptMatch.durationSeconds}s clip)${parsedCueCount > 0 ? ` · ${parsedCueCount} current cues` : ''}.`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="generate-range-captions-btn"
+                      disabled={isGeneratingCaptions || !validRange || !project.transcript?.trim()}
+                      onClick={() => void handleGenerateFromSelectedRange(Boolean(rangeCaptionStatus))}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-40 whitespace-nowrap shrink-0"
+                    >
+                      {isGeneratingCaptions ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {isGeneratingCaptions
+                          ? 'Generating...'
+                          : config.srtContent.trim()
+                            ? 'Regenerate from Range'
+                            : 'Generate from Range'}
+                      </span>
+                    </button>
+                  </div>
+                  {rangeCaptionStatus ? (
+                    <p
+                      data-testid="range-captions-status"
+                      className="text-[11px] text-emerald-400"
+                      role="status"
+                    >
+                      {rangeCaptionStatus}
+                    </p>
+                  ) : null}
+                  {rangeCaptionError ? (
+                    <p
+                      data-testid="range-captions-error"
+                      className="text-[11px] text-red-400"
+                      role="alert"
+                    >
+                      {rangeCaptionError}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
               <TextStyleEditor
                 idPrefix="sub"
                 value={resolvedSubStyle}
@@ -620,7 +872,7 @@ export function ShortBuilderTab({
                   onClick={() => setSrtExpanded((v) => !v)}
                   className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-300 hover:text-zinc-100"
                 >
-                  <span>Edit Dialogue SRT</span>
+                  <span>Edit Dialogue SRT ({parsedCueCount} cues)</span>
                   {srtExpanded ? (
                     <ChevronUp className="h-3.5 w-3.5" />
                   ) : (
@@ -1161,7 +1413,7 @@ export function ShortBuilderTab({
         ]}
         pathLabel={`${project.slug}/output/`}
         durationLabel={config.range}
-        hookText={config.hookText}
+        hookText={showHookCaption ? config.hookText : undefined}
         hookPosition={resolvedHookStyle.alignment <= 3 ? 'bottom' : 'top'}
         hookStyle={resolvedHookStyle}
         channelLogoUrl={logoAsset?.previewUrl}

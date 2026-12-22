@@ -162,6 +162,12 @@ export interface RenderConfig {
   hookPosition?: HookPosition;
   /** Independent style & BG-band placement for the 0-3s opening hook caption */
   hookStyle?: Partial<TextStyleConfig>;
+  /** Toggle whether the 0-3s opening hook caption is burned into the preview and video */
+  showHookCaption?: boolean;
+  /** Toggle whether 3s+ dialogue subtitles are burned into the preview and video */
+  showSubtitles?: boolean;
+  /** Exact timestamp range the current srtContent was generated for (MM:SS-MM:SS) */
+  srtRange?: string;
   srtContent: string;
   logoAssetId?: string;
   logoPath?: string;
@@ -274,4 +280,6 @@ export interface GenerateCaptionsRequest {
   hookCaption: string;
   transcriptContext: string;
   bypassCache?: boolean;
+  strictRange?: boolean;
+  padSeconds?: number;
 }

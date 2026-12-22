@@ -230,7 +230,7 @@ export function validateBuildShortPayload(config: RenderConfig): string[] {
   if (duration > 0 && (duration < 5 || duration > 180)) {
     errors.push('Short clip duration must be between 5 and 180 seconds.');
   }
-  if (!config.hookText.trim()) {
+  if (config.showHookCaption !== false && !config.hookText.trim()) {
     errors.push('Opening hook caption is required for the 3.0s still intro.');
   }
   if (config.introMode === 'image' && !config.hookImagePath) {
@@ -271,8 +271,8 @@ export function buildCliPreviewCommand(projectSlug: string, config: RenderConfig
     `--source "${config.sourcePath || 'source/video.mp4'}"`,
     `--range "${config.range}"`,
     `--quality ${config.quality}`,
-    `--hook-text "${config.hookText.replace(/"/g, '\\"')}"`,
-    `--hook-pos ${config.hookPosition ?? 'center'}`,
+    ...(config.showHookCaption === false ? ['--no-hook-caption'] : [`--hook-text "${config.hookText.replace(/"/g, '\\"')}"`, `--hook-pos ${config.hookPosition ?? 'center'}`]),
+    ...(config.showSubtitles === false ? ['--no-subtitles'] : []),
   ];
 
   if (config.introMode === 'image' && config.hookImagePath) {

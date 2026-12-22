@@ -10,7 +10,8 @@ import { SourceDownloadTab } from './components/SourceDownloadTab';
 import { TopBar } from './components/TopBar';
 import { ViralAnalysisTab } from './components/ViralAnalysisTab';
 import type { ProgressUpdate } from './utils/processProgress';
-import { sliceTranscriptForRange } from './utils/transcriptContext';
+import { formatPageTitle } from './utils/pageTitle';
+import { extractTranscriptForRange } from './utils/transcriptContext';
 import {
   useAnalyzeViralClips,
   useCreateProject,
@@ -113,6 +114,10 @@ function StudioWorkspace() {
   const sharedAssets = assetsQuery.data?.sharedAssets ?? [];
 
   useEffect(() => {
+    document.title = formatPageTitle(activeTab, activeProject?.title);
+  }, [activeTab, activeProject?.title]);
+
+  useEffect(() => {
     if (activeProject) {
       setStudioDraftConfig(activeProject.savedRenderConfig);
       setActiveJobId(null);
@@ -196,11 +201,11 @@ function StudioWorkspace() {
     bypassCache?: boolean
   ) => {
     if (!activeProject) return;
-    const slicedTranscript = activeProject.transcript
-      ? sliceTranscriptForRange(activeProject.transcript, clip.range, 20, 2400)
-      : '';
+    const rangeMatch = activeProject.transcript
+      ? extractTranscriptForRange(activeProject.transcript, clip.range, 3, 3000)
+      : null;
     const transcriptContext =
-      clip.transcriptExcerpt?.trim() || slicedTranscript || clip.hookMechanism;
+      rangeMatch?.excerpt?.trim() || clip.transcriptExcerpt?.trim() || clip.hookMechanism;
 
     const generated = await generateCaptionsMutation.mutateAsync({
       clipRange: clip.range,
@@ -208,6 +213,8 @@ function StudioWorkspace() {
       hookCaption: clip.hookCaption,
       transcriptContext,
       bypassCache,
+      strictRange: Boolean(rangeMatch?.exactWindowMatched),
+      padSeconds: 3,
     });
     setLastCaptionsCacheSaved(
       generated.cached && generated.tokensSaved ? generated.tokensSaved : null
@@ -230,18 +237,68 @@ function StudioWorkspace() {
     }
   };
 
+  const handleGenerateCaptionsForRange = async (opts: {
+    range: string;
+    clipTitle?: string;
+    hookCaption?: string;
+    bypassCache?: boolean;
+  }) => {
+    if (!activeProject) {
+      throw new Error('Select a project first.');
+    }
+    const cleanRange = opts.range.trim();
+    const rangeMatch = extractTranscriptForRange(
+      activeProject.transcript || '',
+      cleanRange,
+      3,
+      3000
+    );
+    const transcriptContext = rangeMatch.excerpt.trim();
+    if (!transcriptContext) {
+      throw new Error(
+        'No transcript available for this timestamp range. Transcribe or paste a transcript in Analysis first.'
+      );
+    }
+
+    const generated = await generateCaptionsMutation.mutateAsync({
+      clipRange: cleanRange,
+      clipTitle: opts.clipTitle || activeProject.title,
+      hookCaption: opts.hookCaption || '',
+      transcriptContext,
+      bypassCache: opts.bypassCache,
+      strictRange: true,
+      padSeconds: 3,
+    });
+    setLastCaptionsCacheSaved(
+      generated.cached && generated.tokensSaved ? generated.tokensSaved : null
+    );
+    return {
+      srtContent: generated.srtContent,
+      title: generated.title,
+      description: generated.description,
+      hashtags: generated.hashtags,
+      range: cleanRange,
+      cached: generated.cached,
+      tokensSaved: generated.tokensSaved,
+      lineCount: rangeMatch.lineCount,
+      exactWindowMatched: rangeMatch.exactWindowMatched,
+    };
+  };
+
   const handleOpenBundleInStudio = (
     bundle: ClipCaptionBundle,
     clip?: ViralClip
   ) => {
     if (!activeProject) return;
     const base = studioDraftConfig ?? activeProject.savedRenderConfig;
-    const rangeStart = (clip?.range || bundle.range).split('-')[0] || '00:05';
+    const targetRange = clip?.range || bundle.range || base.range;
+    const rangeStart = targetRange.split('-')[0] || '00:05';
     const nextConfig: RenderConfig = {
       ...base,
-      range: clip?.range || bundle.range || base.range,
+      range: targetRange,
       hookText: clip?.hookCaption || base.hookText,
       hookAt: rangeStart,
+      srtRange: bundle.range || targetRange,
       srtContent: bundle.srtContent,
       youtubeTitle: bundle.title,
       youtubeDescription: bundle.description,
@@ -696,6 +753,8 @@ function StudioWorkspace() {
                       ? (renderMutation.error as Error).message
                       : null
                   }
+                  isGeneratingCaptions={generateCaptionsMutation.isPending}
+                  onGenerateCaptionsForRange={handleGenerateCaptionsForRange}
                   onChangeConfig={(next) => {
                     setStudioDraftConfig(next);
                     scheduleSaveRenderConfig(activeProject.id, next);

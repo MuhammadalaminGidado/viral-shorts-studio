@@ -184,6 +184,8 @@ export const mockLocalStore = {
         captionAlignment: 8,
         captionMarginX: 48,
         hookPosition: 'top',
+        showHookCaption: true,
+        showSubtitles: true,
         srtContent: '',
         logoAssetId: readSharedAssets()[0]?.id,
         logoPath: readSharedAssets()[0]?.relativePath,
@@ -498,7 +500,12 @@ export const mockLocalStore = {
       current.progress = 48;
       current.stage = `Compositing 16:9 frame over ${config.bgMode} 9:16 canvas (${config.quality})`;
       current.logs.push(
-        `[${new Date().toLocaleTimeString()}] Shifting SRT cues +3.0s and burning captions (${config.font} ${config.fontSize}px, marginTop=${config.captionMarginTop})`
+        config.showSubtitles === false
+          ? `[${new Date().toLocaleTimeString()}] Subtitles turned off — skipping dialogue subtitle burn-in`
+          : `[${new Date().toLocaleTimeString()}] Shifting SRT cues +3.0s and burning captions (${config.font} ${config.fontSize}px, marginTop=${config.captionMarginTop})`,
+        config.showHookCaption === false
+          ? `[${new Date().toLocaleTimeString()}] Opening hook caption turned off`
+          : `[${new Date().toLocaleTimeString()}] Burning opening hook caption on 0–3s still intro`
       );
       current.updatedAt = new Date().toISOString();
     }, 650);

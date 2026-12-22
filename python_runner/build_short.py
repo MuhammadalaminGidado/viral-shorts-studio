@@ -131,13 +131,18 @@ def prepare_srt(
     text_case: str = "normal",
     hook_position: str = "top",
     fallback_alignment: int = 8,
+    show_hook_caption: bool = True,
+    show_subtitles: bool = True,
 ) -> tuple[str, str, bool]:
-    raw_content = srt_path.read_text(encoding="utf-8-sig")
-    cues = parse_srt_blocks(raw_content)
-    if not cues:
+    if not show_hook_caption and not show_subtitles:
+        return "", "", False
+
+    raw_content = srt_path.read_text(encoding="utf-8-sig") if srt_path.is_file() else ""
+    cues = parse_srt_blocks(raw_content) if raw_content.strip() else []
+    if show_subtitles and not cues:
         raise ValueError(f"No valid subtitle cues found in {srt_path}")
 
-    first_start, first_end, first_text = cues[0]
+    first_start, first_end, first_text = cues[0] if cues else (0.0, 0.0, "")
     has_existing_hook = (
         len(cues) > 1
         and first_start <= 0.2
@@ -150,25 +155,32 @@ def prepare_srt(
         rest_cues = [
             (start, end, apply_text_case(text, text_case))
             for start, end, text in cues[1:]
-        ]
+        ] if show_subtitles else []
         was_shifted = False
     else:
         hook_caption = apply_text_case(hook_text_override or "Watch what happens next...", text_case)
         rest_cues = [
             (start + HOOK_DURATION, end + HOOK_DURATION, apply_text_case(text, text_case))
             for start, end, text in cues
-        ]
-        was_shifted = True
+        ] if show_subtitles else []
+        was_shifted = bool(show_subtitles and rest_cues)
 
-    safe_align = clamp_alignment_to_bg(fallback_alignment)
-    if hook_position == "bottom":
-        hook_prefix = "{\\an2}"
-    elif hook_position == "auto":
-        hook_prefix = f"{{\\an{safe_align}}}"
-    else:
-        # Always keep hook in top BG band rather than center over 16:9 content
-        hook_prefix = "{\\an8}"
-    final_cues = [(0.0, HOOK_DURATION, f"{hook_prefix}{hook_caption}")] + rest_cues
+    final_cues: list[tuple[float, float, str]] = []
+    if show_hook_caption:
+        safe_align = clamp_alignment_to_bg(fallback_alignment)
+        if hook_position == "bottom":
+            hook_prefix = "{\\an2}"
+        elif hook_position == "auto":
+            hook_prefix = f"{{\\an{safe_align}}}"
+        else:
+            # Always keep hook in top BG band rather than center over 16:9 content
+            hook_prefix = "{\\an8}"
+        final_cues.append((0.0, HOOK_DURATION, f"{hook_prefix}{hook_caption}"))
+    if show_subtitles:
+        final_cues.extend(rest_cues)
+
+    if not final_cues:
+        return "", hook_caption, False
 
     rendered_blocks = [
         f"{idx}\n{format_srt_timestamp(start)} --> {format_srt_timestamp(end)}\n{text}"
@@ -272,10 +284,12 @@ def build_short(
     bgm_path: Path | None = None,
     bgm_db: float = -21.0,
     quality: str = "1080p",
+    show_hook_caption: bool = True,
+    show_subtitles: bool = True,
 ) -> Path:
     for path, label in (
         (video_path, "Video"),
-        (srt_path, "Caption"),
+        (srt_path if show_subtitles else None, "Caption"),
         (hook_image, "Hook image"),
         (bg_image, "Background image"),
         (logo_path, "Logo"),
@@ -309,6 +323,8 @@ def build_short(
         text_case=text_case,
         hook_position=hook_position,
         fallback_alignment=caption_alignment,
+        show_hook_caption=show_hook_caption,
+        show_subtitles=show_subtitles,
     )
     final_output = resolve_output_path(output_path, video_path, timestamp_range, project=project)
     thumb_path = final_output.with_name(f"{final_output.stem}_thumbnail.jpg")
@@ -324,7 +340,7 @@ def build_short(
         f"  Project:     {project or 'standalone'}\n"
         f"  Source:      {video_path.name} ({start_sec:.2f}s -> {end_sec:.2f}s)\n"
         f"  Layout:      framed 16:9 over '{effective_bg}' background\n"
-        f"  Captions:    align={caption_alignment} ({font_name}, size {round(font_size * scale_factor)}, bg={caption_bg_style})\n"
+        f"  Captions:    hook={'on' if show_hook_caption else 'off'}, subtitles={'on' if show_subtitles else 'off'}, align={caption_alignment} ({font_name}, size {round(font_size * scale_factor)}, bg={caption_bg_style})\n"
         f"  Hook Intro:  {hook_image.name if hook_image else f'still frame @ {still_ts:.2f}s'} (pos={hook_position}, no AI voiceover)\n"
         f"  Output:      {final_output}"
     )
@@ -513,7 +529,9 @@ def build_short(
                 "margin_h": round(m_h * scale_factor),
             }
 
-        if hook_style:
+        if not normalized_srt.strip():
+            filters.append(f"{current_v}null[v_out]")
+        elif hook_style:
             # Dual-style ASS file so 0-3s Hook Caption and 3s+ Subtitles render independently
             sub_p = _make_style_params(
                 font_name, font_size, font_weight, font_italic,
@@ -559,7 +577,7 @@ def build_short(
             ev_lines = []
             for idx, (st, en, txt) in enumerate(parsed_norm):
                 clean_txt = re.sub(r"^\{\\an\d+\}", "", txt).replace("\n", "\\N")
-                if idx == 0:
+                if idx == 0 and show_hook_caption:
                     base_hk_txt = (hook_text or clean_txt).replace("\n", "\\N")
                     hk_txt = apply_text_case(base_hk_txt, hk_case)
                     ev_lines.append(f"Dialogue: 0,{_ass_ts(st)},{_ass_ts(en)},Hook,,0,0,0,,{hk_txt}")
@@ -692,6 +710,8 @@ def main() -> None:
         default=None,
         help="Optional JSON dict overriding 0-3s hook caption styling independently from subtitles",
     )
+    parser.add_argument("--no-hook-caption", action="store_true", default=False, help="Omit 0-3s opening hook caption")
+    parser.add_argument("--no-subtitles", action="store_true", default=False, help="Omit 3s+ dialogue subtitles")
 
     parser.add_argument("--logo", type=Path, default=None)
     parser.add_argument(
@@ -752,6 +772,8 @@ def main() -> None:
             bgm_path=args.bgm.expanduser().resolve() if args.bgm else None,
             bgm_db=args.bgm_db,
             quality=args.quality,
+            show_hook_caption=not args.no_hook_caption,
+            show_subtitles=not args.no_subtitles,
         )
     except Exception as exc:
         log_line(f"Error: {exc}", error=True)

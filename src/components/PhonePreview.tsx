@@ -115,6 +115,8 @@ export function PhonePreview({
     INTRO_STILL_DURATION_SECONDS
   );
 
+  const showHookCaption = config.showHookCaption !== false;
+  const showSubtitles = config.showSubtitles !== false;
   const hookAsset = allAssets.find((a) => a.id === config.hookImageAssetId);
   const bgAsset = allAssets.find((a) => a.id === config.bgImageAssetId);
   const logoAsset = allAssets.find((a) => a.id === config.logoAssetId);
@@ -344,7 +346,7 @@ export function PhonePreview({
             <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/10 to-black/80" />
 
             {/* Styled hook caption preview (independent hookStyle) */}
-            {config.hookText?.trim() ? (
+            {showHookCaption && config.hookText?.trim() ? (
               <div
                 data-testid="preview-thumbnail-hook"
                 data-alignment={hookStyle.alignment}
@@ -406,38 +408,48 @@ export function PhonePreview({
               className="h-full w-full object-cover brightness-75"
             />
             <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/30 to-black/70" />
-            <div
-              data-testid="preview-intro-hook"
-              data-alignment={hookStyle.alignment}
-              className="absolute z-20 pointer-events-none"
-              style={introContainerStyle}
-            >
-              <div className="max-w-full">
-                <div
-                  className="inline-block rounded px-2.5 py-1.5 max-w-full break-words"
-                  style={introTextStyle}
-                >
-                  {renderedHookText}
+            {showHookCaption && config.hookText?.trim() ? (
+              <div
+                data-testid="preview-intro-hook"
+                data-alignment={hookStyle.alignment}
+                className="absolute z-20 pointer-events-none"
+                style={introContainerStyle}
+              >
+                <div className="max-w-full">
+                  <div
+                    className="inline-block rounded px-2.5 py-1.5 max-w-full break-words"
+                    style={introTextStyle}
+                  >
+                    {renderedHookText}
+                  </div>
+                  <p className="mt-1.5 font-mono text-[10px] text-zinc-300 drop-shadow">
+                    Still Intro · Tension Riser + Bass Hit
+                  </p>
                 </div>
-                <p className="mt-1.5 font-mono text-[10px] text-zinc-300 drop-shadow">
-                  Still Intro · Tension Riser + Bass Hit
+              </div>
+            ) : (
+              <div className="absolute inset-x-0 bottom-4 z-20 flex justify-center pointer-events-none">
+                <p className="rounded bg-black/55 px-2 py-0.5 font-mono text-[10px] text-zinc-300">
+                  Still Intro · Caption Off
                 </p>
               </div>
-            </div>
+            )}
           </div>
         ) : (
           <>
             {/* Positioned Subtitles (independent subtitleStyle in Top/Bottom BG bands) */}
-            <div
-              data-testid="preview-caption-layer"
-              data-alignment={subtitleStyle.alignment}
-              className="absolute z-20 flex pointer-events-none"
-              style={captionContainerStyle}
-            >
-              <div className="px-2.5 py-1 rounded max-w-full break-words" style={captionTextStyle}>
-                {renderedCaptionText}
+            {showSubtitles ? (
+              <div
+                data-testid="preview-caption-layer"
+                data-alignment={subtitleStyle.alignment}
+                className="absolute z-20 flex pointer-events-none"
+                style={captionContainerStyle}
+              >
+                <div className="px-2.5 py-1 rounded max-w-full break-words" style={captionTextStyle}>
+                  {renderedCaptionText}
+                </div>
               </div>
-            </div>
+            ) : null}
 
             {/* Centered 16:9 Widescreen Frame */}
             <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 z-10 px-0.5">
