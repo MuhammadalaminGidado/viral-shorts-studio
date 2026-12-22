@@ -12,6 +12,8 @@ import { ViralAnalysisTab } from './components/ViralAnalysisTab';
 import type { ProgressUpdate } from './utils/processProgress';
 import { formatPageTitle } from './utils/pageTitle';
 import { extractTranscriptForRange } from './utils/transcriptContext';
+import { getClipThumbnailTimestampSeconds } from './utils/analysisThumbnail';
+import { formatSecondsToTimecode } from './utils/timecode';
 import {
   useAnalyzeViralClips,
   useCreateProject,
@@ -292,17 +294,25 @@ function StudioWorkspace() {
     if (!activeProject) return;
     const base = studioDraftConfig ?? activeProject.savedRenderConfig;
     const targetRange = clip?.range || bundle.range || base.range;
+    const rangeStartSeconds = getClipThumbnailTimestampSeconds(targetRange);
     const rangeStart = targetRange.split('-')[0] || '00:05';
     const nextConfig: RenderConfig = {
       ...base,
       range: targetRange,
       hookText: clip?.hookCaption || base.hookText,
-      hookAt: rangeStart,
+      hookAt:
+        clip?.thumbnailTimestamp != null
+          ? formatSecondsToTimecode(clip.thumbnailTimestamp)
+          : rangeStart,
       srtRange: bundle.range || targetRange,
       srtContent: bundle.srtContent,
       youtubeTitle: bundle.title,
       youtubeDescription: bundle.description,
       hashtags: bundle.hashtags,
+      thumbnailUrl: clip?.thumbnailUrl ?? base.thumbnailUrl,
+      thumbnailPath: clip?.thumbnailPath ?? base.thumbnailPath,
+      thumbnailTimestamp: clip?.thumbnailTimestamp ?? rangeStartSeconds,
+      thumbnailSource: clip?.thumbnailSource ?? 'start',
     };
     setStudioDraftConfig(nextConfig);
     scheduleSaveRenderConfig(activeProject.id, nextConfig);

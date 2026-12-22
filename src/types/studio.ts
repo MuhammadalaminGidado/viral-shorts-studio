@@ -70,6 +70,13 @@ export interface LocalSourceUploadRequest {
   localDiskPath?: string;
 }
 
+export type ThumbnailSource = 'start' | 'custom-timestamp' | 'upload';
+
+export interface ThumbnailDimensions {
+  width: number;
+  height: number;
+}
+
 export interface ViralClip {
   id: string;
   rank: number;
@@ -84,6 +91,8 @@ export interface ViralClip {
   thumbnailUrl?: string;
   thumbnailPath?: string;
   thumbnailTimestamp?: number;
+  thumbnailSource?: ThumbnailSource;
+  thumbnailDimensions?: ThumbnailDimensions;
 }
 
 export interface SrtCue {
@@ -181,6 +190,10 @@ export interface RenderConfig {
   youtubeTitle: string;
   youtubeDescription: string;
   hashtags: string[];
+  thumbnailUrl?: string;
+  thumbnailPath?: string;
+  thumbnailTimestamp?: number;
+  thumbnailSource?: ThumbnailSource;
 }
 
 export interface RenderJob {

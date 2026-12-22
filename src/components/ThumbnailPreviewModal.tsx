@@ -1,14 +1,23 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import {
   Bookmark,
+  Clock,
   Download,
   Heart,
   Image as ImageIcon,
   Layers,
+  Loader2,
   MessageCircle,
+  RotateCcw,
   Share2,
+  Upload,
   X,
 } from 'lucide-react';
+import type { ThumbnailSource } from '../types/studio';
+import {
+  THUMBNAIL_DIMENSIONS,
+  parseThumbnailTimestampInput,
+} from '../utils/analysisThumbnail';
 import {
   applyTextCase,
   getHorizontalAlignFromAss,
@@ -16,6 +25,7 @@ import {
   hexWithAlphaRgba,
   type ResolvedTextStyle,
 } from '../utils/captionStyle';
+import { formatSecondsToTimecode } from '../utils/timecode';
 import { MediaFallbackImage } from './MediaFallbackImage';
 
 export type ThumbnailAspect = '16:9' | '9:16';
@@ -38,6 +48,15 @@ export interface ThumbnailPreviewModalProps {
   channelLogoUrl?: string;
   channelName?: string;
   actions?: ReactNode;
+  isLoading?: boolean;
+  loadingLabel?: string;
+  currentTimestamp?: number;
+  defaultStartTimestamp?: number;
+  thumbnailSource?: ThumbnailSource;
+  overrideError?: string | null;
+  onCaptureTimestamp?: (timestampSeconds: number, aspect: ThumbnailAspect) => Promise<void> | void;
+  onUploadThumbnail?: (file: File, aspect: ThumbnailAspect) => Promise<void> | void;
+  onResetToStart?: (aspect: ThumbnailAspect) => Promise<void> | void;
 }
 
 export function ThumbnailPreviewModal({
@@ -58,18 +77,37 @@ export function ThumbnailPreviewModal({
   channelLogoUrl,
   channelName = '@channel',
   actions,
+  isLoading = false,
+  loadingLabel,
+  currentTimestamp,
+  defaultStartTimestamp,
+  thumbnailSource,
+  overrideError,
+  onCaptureTimestamp,
+  onUploadThumbnail,
+  onResetToStart,
 }: ThumbnailPreviewModalProps) {
   const [aspect, setAspect] = useState<ThumbnailAspect>(initialAspect);
   const [showShortsOverlay, setShowShortsOverlay] = useState(
     initialAspect === '9:16' || Boolean(tagline)
   );
+  const [timestampInput, setTimestampInput] = useState('');
+  const [inputError, setInputError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setAspect(initialAspect);
       setShowShortsOverlay(initialAspect === '9:16' || Boolean(tagline));
+      setInputError(null);
+      const initialTs = currentTimestamp ?? defaultStartTimestamp;
+      setTimestampInput(
+        initialTs != null && Number.isFinite(initialTs)
+          ? formatSecondsToTimecode(initialTs)
+          : ''
+      );
     }
-  }, [isOpen, initialAspect, tagline]);
+  }, [isOpen, initialAspect, tagline, currentTimestamp, defaultStartTimestamp]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -104,6 +142,35 @@ export function ThumbnailPreviewModal({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  const targetDims = THUMBNAIL_DIMENSIONS[aspect];
+  const hasOverrideControls = Boolean(
+    onCaptureTimestamp || onUploadThumbnail || onResetToStart
+  );
+  const displayedError = inputError || overrideError || null;
+
+  const handleCaptureSubmit = () => {
+    if (!onCaptureTimestamp) return;
+    const parsed = parseThumbnailTimestampInput(timestampInput);
+    if (parsed === null) {
+      setInputError('Enter a valid timestamp (e.g. 00:18 or 18.5).');
+      return;
+    }
+    setInputError(null);
+    void onCaptureTimestamp(parsed, aspect);
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUploadThumbnail) return;
+    if (!file.type.startsWith('image/')) {
+      setInputError('Select a valid image file (JPEG, PNG, or WebP).');
+      return;
+    }
+    setInputError(null);
+    void onUploadThumbnail(file, aspect);
   };
 
   return (
@@ -151,7 +218,7 @@ export function ThumbnailPreviewModal({
 
         {/* Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-900/40 px-5 py-2.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {allowAspectToggle ? (
               <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
                 {(['16:9', '9:16'] as ThumbnailAspect[]).map((opt) => (
@@ -184,6 +251,13 @@ export function ThumbnailPreviewModal({
               <Layers className="h-3 w-3" />
               <span>{isVertical ? 'Shorts Safe Zone' : 'Feed Metadata'}</span>
             </button>
+
+            <span
+              data-testid="thumbnail-modal-dimensions"
+              className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[10px] text-zinc-400 tabular-nums"
+            >
+              {targetDims.width}×{targetDims.height} JPEG
+            </span>
           </div>
 
           {imageUrl ? (
@@ -198,6 +272,120 @@ export function ThumbnailPreviewModal({
           ) : null}
         </div>
 
+        {/* Override Controls (Custom Timestamp / Upload / Reset to Clip Start) */}
+        {hasOverrideControls ? (
+          <div className="border-b border-zinc-800/70 bg-zinc-950/80 px-5 py-2.5 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {onCaptureTimestamp ? (
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor="thumb-custom-timestamp"
+                    className="inline-flex items-center gap-1 text-[11px] text-zinc-400 shrink-0"
+                  >
+                    <Clock className="h-3 w-3 text-amber-400" />
+                    <span>Timestamp</span>
+                  </label>
+                  <input
+                    id="thumb-custom-timestamp"
+                    data-testid="thumbnail-timestamp-input"
+                    type="text"
+                    value={timestampInput}
+                    onChange={(e) => {
+                      setTimestampInput(e.target.value);
+                      if (inputError) setInputError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCaptureSubmit();
+                      }
+                    }}
+                    placeholder="00:12"
+                    className="w-24 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:border-amber-500 focus:outline-none tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    data-testid="thumbnail-capture-timestamp-btn"
+                    disabled={isLoading}
+                    onClick={handleCaptureSubmit}
+                    className="inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/25 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    {isLoading ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Clock className="h-3 w-3" />
+                    )}
+                    <span>Capture Frame</span>
+                  </button>
+                </div>
+              ) : null}
+
+              {onUploadThumbnail ? (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleFileChange}
+                    className="hidden"
+                    data-testid="thumbnail-upload-input"
+                  />
+                  <button
+                    type="button"
+                    data-testid="thumbnail-upload-btn"
+                    disabled={isLoading}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <Upload className="h-3 w-3" />
+                    <span>Upload Image</span>
+                  </button>
+                </>
+              ) : null}
+
+              {onResetToStart ? (
+                <button
+                  type="button"
+                  data-testid="thumbnail-reset-start-btn"
+                  disabled={
+                    isLoading ||
+                    (thumbnailSource === 'start' &&
+                      defaultStartTimestamp != null &&
+                      currentTimestamp === defaultStartTimestamp)
+                  }
+                  onClick={() => {
+                    setInputError(null);
+                    void onResetToStart(aspect);
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-400 hover:text-zinc-100 hover:border-zinc-700 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>
+                    Reset to Start
+                    {defaultStartTimestamp != null
+                      ? ` (${formatSecondsToTimecode(defaultStartTimestamp)})`
+                      : ''}
+                  </span>
+                </button>
+              ) : null}
+
+              {thumbnailSource ? (
+                <span className="ml-auto font-mono text-[10px] text-zinc-500">
+                  Source:{' '}
+                  {thumbnailSource === 'upload'
+                    ? 'Custom upload'
+                    : thumbnailSource === 'custom-timestamp'
+                      ? 'Custom frame'
+                      : 'Clip start'}
+                </span>
+              ) : null}
+            </div>
+            {displayedError ? (
+              <p className="text-[11px] text-red-400">{displayedError}</p>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* Canvas */}
         <div className="flex justify-center bg-zinc-950 p-5">
           <div
@@ -211,6 +399,8 @@ export function ThumbnailPreviewModal({
               src={imageUrl}
               alt={`${title} still thumbnail`}
               fallbackLabel="No still thumbnail available"
+              isLoading={isLoading}
+              loadingLabel={loadingLabel}
               className="h-full w-full object-cover"
             />
 

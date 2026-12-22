@@ -114,10 +114,11 @@ export function OutputClipsTab({ project, onGoToStudio }: OutputClipsTabProps) {
               key={clip.id}
               className="flex flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/40"
             >
-              <div className="relative aspect-[9/12] max-h-72 w-full bg-zinc-950 overflow-hidden">
+              <div className="relative aspect-[9/16] max-h-[420px] w-full bg-zinc-950 overflow-hidden">
                 <MediaFallbackImage
                   src={clip.thumbnailUrl}
                   alt={`${clip.youtubeTitle} thumbnail`}
+                  fallbackLabel="Thumbnail unavailable"
                   className="h-full w-full object-cover"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />

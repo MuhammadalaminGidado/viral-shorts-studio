@@ -390,6 +390,10 @@ export function useGenerateClipThumbnail(projectId: string | null, cfg: RunnerCo
       sourceVideoId?: string;
       diskPath?: string;
       fallbackThumbnailUrl?: string;
+      timestampSeconds?: number;
+      aspect?: '16:9' | '9:16';
+      thumbnailSource?: 'start' | 'custom-timestamp' | 'upload';
+      customImageDataUrl?: string;
     }) => {
       if (!projectId) throw new Error('Select a project first.');
       return studioApi.generateClipThumbnail(projectId, req, cfg);

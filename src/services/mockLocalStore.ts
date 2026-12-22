@@ -464,6 +464,7 @@ export const mockLocalStore = {
     const matchedSource = project?.sources.find((s) => s.id === config.sourceVideoId);
     const matchedHookAsset = project?.assets.find((a) => a.id === config.hookImageAssetId);
     const outputThumbUrl =
+      config.thumbnailUrl ||
       (config.introMode === 'image' && matchedHookAsset?.previewUrl) ||
       matchedSource?.thumbnailUrl ||
       project?.thumbnailUrl ||

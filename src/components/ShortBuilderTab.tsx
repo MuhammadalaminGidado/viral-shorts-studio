@@ -45,6 +45,7 @@ import {
   extractTranscriptForRange,
   rangesMatch,
 } from '../utils/transcriptContext';
+import { normalizeUploadedThumbnail } from '../utils/analysisThumbnail';
 import { PhonePreview } from './PhonePreview';
 import { ProcessProgressBar } from './ProcessProgressBar';
 import { TextStyleEditor } from './TextStyleEditor';
@@ -113,6 +114,7 @@ export function ShortBuilderTab({
   const [cliExpanded, setCliExpanded] = useState(false);
   const [selectedPreviewThumb, setSelectedPreviewThumb] = useState<string>('auto');
   const [customThumbnailUrl, setCustomThumbnailUrl] = useState<string | null>(null);
+  const [isNormalizingCustomThumb, setIsNormalizingCustomThumb] = useState(false);
   const [thumbnailModalOpen, setThumbnailModalOpen] = useState(false);
   const [rangeCaptionError, setRangeCaptionError] = useState<string | null>(null);
   const [rangeCaptionStatus, setRangeCaptionStatus] = useState<string | null>(null);
@@ -314,7 +316,8 @@ export function ShortBuilderTab({
   const selectedSource =
     project.sources.find((s) => s.id === config.sourceVideoId) ?? project.sources[0];
 
-  const baseSourceThumbnailUrl = selectedSource?.thumbnailUrl ?? project.thumbnailUrl;
+  const baseSourceThumbnailUrl =
+    config.thumbnailUrl || selectedSource?.thumbnailUrl || project.thumbnailUrl;
   const thumbnailOverrideUrl =
     selectedPreviewThumb === 'custom' && customThumbnailUrl
       ? customThumbnailUrl
@@ -330,16 +333,31 @@ export function ShortBuilderTab({
 
   const handleCustomThumbSelect = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCustomThumbnailUrl(reader.result);
-        setSelectedPreviewThumb('custom');
-      }
-    };
-    reader.readAsDataURL(file);
     e.target.value = '';
+    if (!file) return;
+    setIsNormalizingCustomThumb(true);
+    void normalizeUploadedThumbnail(file, '9:16')
+      .then((normalized) => {
+        setCustomThumbnailUrl(normalized.dataUrl);
+        setSelectedPreviewThumb('custom');
+        update({
+          thumbnailUrl: normalized.dataUrl,
+          thumbnailSource: 'upload',
+        });
+      })
+      .catch(() => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            setCustomThumbnailUrl(reader.result);
+            setSelectedPreviewThumb('custom');
+          }
+        };
+        reader.readAsDataURL(file);
+      })
+      .finally(() => {
+        setIsNormalizingCustomThumb(false);
+      });
   };
 
   const handleAddTimedOverlay = () => {
@@ -1228,6 +1246,8 @@ export function ShortBuilderTab({
           channelName={`@${project.slug.replace(/-/g, '')}`}
           allAssets={allAssets}
           requestedPhase={requestedPhase}
+          isThumbnailLoading={isNormalizingCustomThumb}
+          thumbnailLoadingLabel="Preparing 1080×1920 JPEG..."
         />
 
         {/* Preview Still Thumbnail Picker (no duplicate Expand/Preview button) */}
@@ -1406,12 +1426,35 @@ export function ShortBuilderTab({
         subtitle={selectedSource?.filename}
         imageUrl={modalThumbnailUrl}
         initialAspect="9:16"
+        isLoading={isNormalizingCustomThumb}
+        loadingLabel="Preparing 1080×1920 JPEG..."
+        currentTimestamp={config.thumbnailTimestamp}
+        thumbnailSource={config.thumbnailSource}
+        onUploadThumbnail={(file, aspect) => {
+          setIsNormalizingCustomThumb(true);
+          void normalizeUploadedThumbnail(file, aspect)
+            .then((normalized) => {
+              setCustomThumbnailUrl(normalized.dataUrl);
+              setSelectedPreviewThumb('custom');
+              update({
+                thumbnailUrl: normalized.dataUrl,
+                thumbnailSource: 'upload',
+              });
+            })
+            .finally(() => {
+              setIsNormalizingCustomThumb(false);
+            });
+        }}
         metadata={[
           config.quality === '2k' ? '1440×2560' : '1080×1920',
           config.range,
-          config.introMode === 'image' ? 'Image Intro' : 'Source Frame',
+          config.thumbnailSource === 'upload'
+            ? 'Custom Upload'
+            : config.introMode === 'image'
+              ? 'Image Intro'
+              : 'Clip Start Frame',
         ]}
-        pathLabel={`${project.slug}/output/`}
+        pathLabel={config.thumbnailPath || `${project.slug}/output/`}
         durationLabel={config.range}
         hookText={showHookCaption ? config.hookText : undefined}
         hookPosition={resolvedHookStyle.alignment <= 3 ? 'bottom' : 'top'}

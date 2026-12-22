@@ -14,11 +14,17 @@ import type {
   RenderConfig,
   RenderJob,
   SourceVideo,
+  ThumbnailDimensions,
+  ThumbnailSource,
   ViralClip,
 } from '../types/studio';
 import {
+  THUMBNAIL_DIMENSIONS,
   extractBrowserVideoFrame,
   getClipThumbnailTimestampSeconds,
+  normalizeImageUrlToJpeg,
+  resolveRunnerMediaUrl,
+  type ThumbnailAspect,
 } from '../utils/analysisThumbnail';
 import { extractMediaForTranscription } from '../utils/audioExtractor';
 import {
@@ -117,12 +123,66 @@ function uploadFormDataWithProgress<T>(
   });
 }
 
+function normalizeSourceVideoUrls(source: SourceVideo, localApiUrl: string): SourceVideo {
+  return {
+    ...source,
+    thumbnailUrl: resolveRunnerMediaUrl(source.thumbnailUrl, localApiUrl),
+    localPreviewUrl: source.localPreviewUrl
+      ? resolveRunnerMediaUrl(source.localPreviewUrl, localApiUrl)
+      : source.localPreviewUrl,
+  };
+}
+
+function normalizeAssetUrls(asset: AssetItem, localApiUrl: string): AssetItem {
+  return {
+    ...asset,
+    previewUrl: resolveRunnerMediaUrl(asset.previewUrl, localApiUrl),
+  };
+}
+
+function normalizeProjectSummaryUrls(
+  summary: ProjectSummary,
+  localApiUrl: string
+): ProjectSummary {
+  return {
+    ...summary,
+    thumbnailUrl: resolveRunnerMediaUrl(summary.thumbnailUrl, localApiUrl),
+  };
+}
+
+function normalizeProjectDataUrls(project: ProjectData, localApiUrl: string): ProjectData {
+  return {
+    ...project,
+    thumbnailUrl: resolveRunnerMediaUrl(project.thumbnailUrl, localApiUrl),
+    sources: project.sources.map((s) => normalizeSourceVideoUrls(s, localApiUrl)),
+    analyzedClips: project.analyzedClips.map((c) => ({
+      ...c,
+      thumbnailUrl: c.thumbnailUrl
+        ? resolveRunnerMediaUrl(c.thumbnailUrl, localApiUrl)
+        : c.thumbnailUrl,
+    })),
+    assets: project.assets.map((a) => normalizeAssetUrls(a, localApiUrl)),
+    outputs: project.outputs.map((o) => ({
+      ...o,
+      thumbnailUrl: resolveRunnerMediaUrl(o.thumbnailUrl, localApiUrl),
+      videoUrl: o.videoUrl ? resolveRunnerMediaUrl(o.videoUrl, localApiUrl) : o.videoUrl,
+    })),
+    savedRenderConfig: {
+      ...project.savedRenderConfig,
+      thumbnailUrl: project.savedRenderConfig.thumbnailUrl
+        ? resolveRunnerMediaUrl(project.savedRenderConfig.thumbnailUrl, localApiUrl)
+        : project.savedRenderConfig.thumbnailUrl,
+    },
+  };
+}
+
 export const studioApi = {
   async listProjects(cfg: RunnerConfig): Promise<ProjectSummary[]> {
     if (cfg.mockMode) {
       return mockLocalStore.listProjects();
     }
-    return fetchJson<ProjectSummary[]>(`${cfg.localApiUrl}/api/projects`);
+    const list = await fetchJson<ProjectSummary[]>(`${cfg.localApiUrl}/api/projects`);
+    return list.map((p) => normalizeProjectSummaryUrls(p, cfg.localApiUrl));
   },
 
   async getProject(id: string, cfg: RunnerConfig): Promise<ProjectData> {
@@ -131,7 +191,10 @@ export const studioApi = {
       if (!found) throw new Error(`Project "${id}" not found.`);
       return found;
     }
-    return fetchJson<ProjectData>(`${cfg.localApiUrl}/api/projects/${encodeURIComponent(id)}`);
+    const data = await fetchJson<ProjectData>(
+      `${cfg.localApiUrl}/api/projects/${encodeURIComponent(id)}`
+    );
+    return normalizeProjectDataUrls(data, cfg.localApiUrl);
   },
 
   async createProject(req: CreateProjectRequest, cfg: RunnerConfig): Promise<ProjectData> {
@@ -173,7 +236,7 @@ export const studioApi = {
       await new Promise((r) => setTimeout(r, 450));
       return mockLocalStore.downloadVideo(projectId, req);
     }
-    return fetchJson<SourceVideo>(
+    const video = await fetchJson<SourceVideo>(
       `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/download`,
       {
         method: 'POST',
@@ -181,6 +244,7 @@ export const studioApi = {
         body: JSON.stringify(req),
       }
     );
+    return normalizeSourceVideoUrls(video, cfg.localApiUrl);
   },
 
   async uploadLocalSource(
@@ -222,7 +286,7 @@ export const studioApi = {
         localFileRegistry.set(video.id, req.file);
       }
       onProgress?.({ progress: 100, stage: 'Disk source linked' });
-      return video;
+      return normalizeSourceVideoUrls(video, cfg.localApiUrl);
     }
 
     if (!req.file) {
@@ -245,7 +309,7 @@ export const studioApi = {
     );
     localFileRegistry.set(video.id, req.file);
     onProgress?.({ progress: 100, stage: 'Source upload complete' });
-    return video;
+    return normalizeSourceVideoUrls(video, cfg.localApiUrl);
   },
 
   async updateSourceDiskPath(
@@ -275,9 +339,13 @@ export const studioApi = {
     if (cfg.mockMode) {
       return mockLocalStore.listAssets(projectId);
     }
-    return fetchJson<{ projectAssets: AssetItem[]; sharedAssets: AssetItem[] }>(
+    const res = await fetchJson<{ projectAssets: AssetItem[]; sharedAssets: AssetItem[] }>(
       `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/assets`
     );
+    return {
+      projectAssets: res.projectAssets.map((a) => normalizeAssetUrls(a, cfg.localApiUrl)),
+      sharedAssets: res.sharedAssets.map((a) => normalizeAssetUrls(a, cfg.localApiUrl)),
+    };
   },
 
   async uploadAsset(
@@ -323,7 +391,7 @@ export const studioApi = {
       `Uploading ${payload.file.name}`
     );
     onProgress?.({ progress: 100, stage: 'Asset uploaded' });
-    return item;
+    return normalizeAssetUrls(item, cfg.localApiUrl);
   },
 
   async deleteAsset(projectId: string, assetId: string, cfg: RunnerConfig): Promise<void> {
@@ -430,6 +498,10 @@ export const studioApi = {
       sourceVideoId?: string;
       diskPath?: string;
       fallbackThumbnailUrl?: string;
+      timestampSeconds?: number;
+      aspect?: ThumbnailAspect;
+      thumbnailSource?: ThumbnailSource;
+      customImageDataUrl?: string;
     },
     cfg: RunnerConfig
   ): Promise<{
@@ -437,14 +509,26 @@ export const studioApi = {
     thumbnailUrl: string;
     thumbnailPath?: string;
     thumbnailTimestamp: number;
+    thumbnailSource: ThumbnailSource;
+    thumbnailDimensions: ThumbnailDimensions;
   }> {
-    const timestampSeconds = getClipThumbnailTimestampSeconds(req.range);
+    const aspect: ThumbnailAspect = req.aspect ?? '16:9';
+    const thumbnailSource: ThumbnailSource = req.customImageDataUrl
+      ? 'upload'
+      : req.thumbnailSource ?? (req.timestampSeconds != null ? 'custom-timestamp' : 'start');
+    const timestampSeconds =
+      req.timestampSeconds != null && Number.isFinite(req.timestampSeconds) && req.timestampSeconds >= 0
+        ? Math.round(req.timestampSeconds * 100) / 100
+        : getClipThumbnailTimestampSeconds(req.range);
+
     if (!cfg.mockMode) {
-      return fetchJson<{
+      const res = await fetchJson<{
         clipId: string;
         thumbnailUrl: string;
         thumbnailPath?: string;
         thumbnailTimestamp: number;
+        thumbnailSource?: ThumbnailSource;
+        thumbnailDimensions?: ThumbnailDimensions;
       }>(
         `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/analysis/thumbnail`,
         {
@@ -456,32 +540,62 @@ export const studioApi = {
             sourceVideoId: req.sourceVideoId || undefined,
             diskPath: req.diskPath?.trim() || undefined,
             timestampSeconds,
+            aspect,
+            thumbnailSource,
+            customImageDataUrl: req.customImageDataUrl || undefined,
           }),
         }
       );
+      return {
+        clipId: res.clipId,
+        thumbnailUrl: resolveRunnerMediaUrl(res.thumbnailUrl, cfg.localApiUrl),
+        thumbnailPath: res.thumbnailPath,
+        thumbnailTimestamp: res.thumbnailTimestamp,
+        thumbnailSource: res.thumbnailSource ?? thumbnailSource,
+        thumbnailDimensions: res.thumbnailDimensions ?? THUMBNAIL_DIMENSIONS[aspect],
+      };
     }
 
-    const candidateFile =
-      (req.sourceVideoId ? localFileRegistry.get(req.sourceVideoId) : undefined) ??
-      localFileRegistry.get(`adhoc-${projectId}`);
-
     let thumbnailUrl = '';
-    if (
-      candidateFile &&
-      (candidateFile.type.startsWith('video/') ||
-        /\.(mp4|mov|mkv|webm|m4v)$/i.test(candidateFile.name))
-    ) {
-      thumbnailUrl = await extractBrowserVideoFrame(candidateFile, timestampSeconds);
+    let effectiveTimestamp = timestampSeconds;
+    let thumbnailDimensions: ThumbnailDimensions = THUMBNAIL_DIMENSIONS[aspect];
+
+    if (req.customImageDataUrl) {
+      thumbnailUrl = req.customImageDataUrl;
     } else {
-      await new Promise((resolve) => setTimeout(resolve, 260));
-      const project = mockLocalStore.getProject(projectId);
-      const matchedSource =
-        project?.sources.find((s) => s.id === req.sourceVideoId) ?? project?.sources[0];
-      thumbnailUrl =
-        req.fallbackThumbnailUrl ||
-        matchedSource?.thumbnailUrl ||
-        project?.thumbnailUrl ||
-        '';
+      const candidateFile =
+        (req.sourceVideoId ? localFileRegistry.get(req.sourceVideoId) : undefined) ??
+        localFileRegistry.get(`adhoc-${projectId}`);
+
+      if (
+        candidateFile &&
+        (candidateFile.type.startsWith('video/') ||
+          /\.(mp4|mov|mkv|webm|m4v)$/i.test(candidateFile.name))
+      ) {
+        const extracted = await extractBrowserVideoFrame(
+          candidateFile,
+          timestampSeconds,
+          aspect
+        );
+        thumbnailUrl = extracted.dataUrl;
+        thumbnailDimensions = extracted.dimensions;
+        effectiveTimestamp = extracted.timestampSeconds;
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 260));
+        const project = mockLocalStore.getProject(projectId);
+        const matchedSource =
+          project?.sources.find((s) => s.id === req.sourceVideoId) ?? project?.sources[0];
+        const fallbackUrl =
+          req.fallbackThumbnailUrl ||
+          matchedSource?.thumbnailUrl ||
+          project?.thumbnailUrl ||
+          '';
+        if (fallbackUrl) {
+          const normalized = await normalizeImageUrlToJpeg(fallbackUrl, aspect);
+          thumbnailUrl = normalized.dataUrl;
+          thumbnailDimensions = normalized.dimensions;
+        }
+      }
     }
 
     if (!thumbnailUrl) {
@@ -497,7 +611,9 @@ export const studioApi = {
           ? {
               ...c,
               thumbnailUrl,
-              thumbnailTimestamp: timestampSeconds,
+              thumbnailTimestamp: effectiveTimestamp,
+              thumbnailSource,
+              thumbnailDimensions,
             }
           : c
       ),
@@ -506,7 +622,9 @@ export const studioApi = {
     return {
       clipId: req.clipId,
       thumbnailUrl,
-      thumbnailTimestamp: timestampSeconds,
+      thumbnailTimestamp: effectiveTimestamp,
+      thumbnailSource,
+      thumbnailDimensions,
     };
   },
 

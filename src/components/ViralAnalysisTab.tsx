@@ -17,7 +17,13 @@ import {
 } from 'lucide-react';
 import { SAMPLE_TRANSCRIPT } from '../data/seedProjects';
 import { localFileRegistry } from '../services/localFileRegistry';
-import type { ClipCaptionBundle, ProjectData, ViralClip } from '../types/studio';
+import type {
+  ClipCaptionBundle,
+  ProjectData,
+  ThumbnailDimensions,
+  ThumbnailSource,
+  ViralClip,
+} from '../types/studio';
 import {
   buildAnalysisExportFilename,
   downloadTextFile,
@@ -25,6 +31,11 @@ import {
   formatViralMomentsMarkdown,
   resolveClipTagline,
 } from '../utils/analysisExport';
+import {
+  getClipThumbnailTimestampSeconds,
+  normalizeUploadedThumbnail,
+  type ThumbnailAspect,
+} from '../utils/analysisThumbnail';
 import { getUtf8ByteLength } from '../utils/fileSize';
 import { validateBrowserMediaSize } from '../utils/audioExtractor';
 import type { ProgressUpdate } from '../utils/processProgress';
@@ -85,11 +96,17 @@ interface ViralAnalysisTabProps {
     sourceVideoId?: string;
     diskPath?: string;
     fallbackThumbnailUrl?: string;
+    timestampSeconds?: number;
+    aspect?: ThumbnailAspect;
+    thumbnailSource?: ThumbnailSource;
+    customImageDataUrl?: string;
   }) => Promise<{
     clipId: string;
     thumbnailUrl: string;
     thumbnailPath?: string;
     thumbnailTimestamp: number;
+    thumbnailSource: ThumbnailSource;
+    thumbnailDimensions: ThumbnailDimensions;
   }>;
   onOpenInStudio: (bundle: ClipCaptionBundle, clip?: ViralClip) => void;
 }
@@ -369,7 +386,15 @@ export function ViralAnalysisTab({
   const isBatchGeneratingThumbs = batchThumbProgress !== null;
   const isBusyGeneratingThumbs = isBatchGeneratingThumbs || generatingClipId !== null;
 
-  const generateThumbnailForClip = async (clip: ViralClip): Promise<boolean> => {
+  const generateThumbnailForClip = async (
+    clip: ViralClip,
+    options?: {
+      timestampSeconds?: number;
+      aspect?: ThumbnailAspect;
+      thumbnailSource?: ThumbnailSource;
+      customImageDataUrl?: string;
+    }
+  ): Promise<boolean> => {
     setGeneratingClipId(clip.id);
     setThumbErrors((prev) => {
       if (!(clip.id in prev)) return prev;
@@ -378,12 +403,23 @@ export function ViralAnalysisTab({
       return next;
     });
     try {
+      const startSeconds = getClipThumbnailTimestampSeconds(clip.range);
       await onGenerateClipThumbnail({
         clipId: clip.id,
         range: clip.range,
         sourceVideoId: effectiveSource?.id,
         diskPath: cleanDiskPath || effectiveSource?.localDiskPath || undefined,
         fallbackThumbnailUrl: effectiveSource?.thumbnailUrl || project.thumbnailUrl,
+        timestampSeconds: options?.timestampSeconds ?? startSeconds,
+        aspect: options?.aspect ?? '16:9',
+        thumbnailSource:
+          options?.thumbnailSource ??
+          (options?.customImageDataUrl
+            ? 'upload'
+            : options?.timestampSeconds != null
+              ? 'custom-timestamp'
+              : 'start'),
+        customImageDataUrl: options?.customImageDataUrl,
       });
       return true;
     } catch (err) {
@@ -391,6 +427,41 @@ export function ViralAnalysisTab({
         err instanceof Error ? err.message : 'Failed to extract frame thumbnail.';
       setThumbErrors((prev) => ({ ...prev, [clip.id]: message }));
       return false;
+    } finally {
+      setGeneratingClipId((current) => (current === clip.id ? null : current));
+    }
+  };
+
+  const handleUploadThumbnailForClip = async (
+    clip: ViralClip,
+    file: File,
+    aspect: ThumbnailAspect
+  ): Promise<void> => {
+    setGeneratingClipId(clip.id);
+    setThumbErrors((prev) => {
+      if (!(clip.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[clip.id];
+      return next;
+    });
+    try {
+      const normalized = await normalizeUploadedThumbnail(file, aspect);
+      await onGenerateClipThumbnail({
+        clipId: clip.id,
+        range: clip.range,
+        sourceVideoId: effectiveSource?.id,
+        diskPath: cleanDiskPath || effectiveSource?.localDiskPath || undefined,
+        fallbackThumbnailUrl: effectiveSource?.thumbnailUrl || project.thumbnailUrl,
+        timestampSeconds:
+          clip.thumbnailTimestamp ?? getClipThumbnailTimestampSeconds(clip.range),
+        aspect,
+        thumbnailSource: 'upload',
+        customImageDataUrl: normalized.dataUrl,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to process uploaded thumbnail image.';
+      setThumbErrors((prev) => ({ ...prev, [clip.id]: message }));
     } finally {
       setGeneratingClipId((current) => (current === clip.id ? null : current));
     }
@@ -923,6 +994,8 @@ export function ViralAnalysisTab({
                               src={clip.thumbnailUrl}
                               alt={`Moment #${clip.rank} preview frame`}
                               fallbackLabel="Preview unavailable"
+                              isLoading={generatingClipId === clip.id}
+                              loadingLabel={`Capturing ${formatSecondsToTimecode(getClipThumbnailTimestampSeconds(clip.range))}...`}
                               className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                             />
                             <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/45">
@@ -931,31 +1004,35 @@ export function ViralAnalysisTab({
                                 <span>Preview</span>
                               </span>
                             </div>
+                            {clip.thumbnailSource && clip.thumbnailSource !== 'start' ? (
+                              <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/80 px-1 py-0.5 font-mono text-[9px] uppercase text-amber-300">
+                                {clip.thumbnailSource === 'upload' ? 'Upload' : 'Custom'}
+                              </span>
+                            ) : null}
                             {clip.thumbnailTimestamp != null ? (
                               <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-black/80 px-1 py-0.5 font-mono text-[10px] text-zinc-100 tabular-nums">
                                 {formatSecondsToTimecode(clip.thumbnailTimestamp)}
                               </span>
                             ) : null}
-                            {generatingClipId === clip.id ? (
-                              <div className="absolute inset-0 flex items-center justify-center bg-black/65">
-                                <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
-                              </div>
-                            ) : null}
                           </button>
                         ) : (
                           <div
                             data-testid={`moment-thumbnail-empty-${clip.id}`}
-                            className="flex aspect-video w-full flex-col items-center justify-center gap-1 rounded-md border border-dashed border-zinc-800 bg-zinc-950/60 px-2 text-center"
+                            className="relative flex aspect-video w-full flex-col items-center justify-center gap-1 overflow-hidden rounded-md border border-dashed border-zinc-800 bg-zinc-950/60 px-2 text-center"
                           >
                             {generatingClipId === clip.id ? (
-                              <>
+                              <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-zinc-900/90 animate-pulse">
                                 <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
-                                <span className="text-[11px] text-zinc-400">Capturing frame...</span>
-                              </>
+                                <span className="text-[11px] text-zinc-300 font-mono tabular-nums">
+                                  Capturing {formatSecondsToTimecode(getClipThumbnailTimestampSeconds(clip.range))}...
+                                </span>
+                              </div>
                             ) : (
                               <>
                                 <ImageIcon className="h-4 w-4 text-zinc-600" />
-                                <span className="text-[11px] text-zinc-500">No frame yet</span>
+                                <span className="text-[11px] text-zinc-500">
+                                  Start @ {formatSecondsToTimecode(getClipThumbnailTimestampSeconds(clip.range))}
+                                </span>
                               </>
                             )}
                           </div>
@@ -1289,6 +1366,44 @@ export function ViralAnalysisTab({
         imageUrl={previewClip?.thumbnailUrl}
         initialAspect="16:9"
         allowAspectToggle
+        isLoading={Boolean(previewClip && generatingClipId === previewClip.id)}
+        loadingLabel="Updating thumbnail..."
+        currentTimestamp={previewClip?.thumbnailTimestamp}
+        defaultStartTimestamp={
+          previewClip ? getClipThumbnailTimestampSeconds(previewClip.range) : undefined
+        }
+        thumbnailSource={previewClip?.thumbnailSource ?? 'start'}
+        overrideError={previewClip ? thumbErrors[previewClip.id] ?? null : null}
+        onCaptureTimestamp={
+          previewClip
+            ? async (ts, aspect) => {
+                await generateThumbnailForClip(previewClip, {
+                  timestampSeconds: ts,
+                  aspect,
+                  thumbnailSource:
+                    ts === getClipThumbnailTimestampSeconds(previewClip.range)
+                      ? 'start'
+                      : 'custom-timestamp',
+                });
+              }
+            : undefined
+        }
+        onUploadThumbnail={
+          previewClip
+            ? (file, aspect) => handleUploadThumbnailForClip(previewClip, file, aspect)
+            : undefined
+        }
+        onResetToStart={
+          previewClip
+            ? async (aspect) => {
+                await generateThumbnailForClip(previewClip, {
+                  timestampSeconds: getClipThumbnailTimestampSeconds(previewClip.range),
+                  aspect,
+                  thumbnailSource: 'start',
+                });
+              }
+            : undefined
+        }
         durationLabel={previewClip ? `${previewClip.duration}s` : undefined}
         hookText={previewClip?.hookCaption}
         tagline={previewClip ? resolveClipTagline(previewClip) : undefined}
@@ -1300,6 +1415,11 @@ export function ViralAnalysisTab({
                 `${previewClip.viralScore}/100 viral score`,
                 ...(previewClip.thumbnailTimestamp != null
                   ? [`Frame @ ${formatSecondsToTimecode(previewClip.thumbnailTimestamp)}`]
+                  : []),
+                ...(previewClip.thumbnailDimensions
+                  ? [
+                      `${previewClip.thumbnailDimensions.width}×${previewClip.thumbnailDimensions.height} JPEG`,
+                    ]
                   : []),
               ]
             : []

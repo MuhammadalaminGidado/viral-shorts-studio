@@ -286,11 +286,14 @@ def build_short(
     quality: str = "1080p",
     show_hook_caption: bool = True,
     show_subtitles: bool = True,
+    thumbnail_image: Path | None = None,
+    thumbnail_at: str | None = None,
 ) -> Path:
     for path, label in (
         (video_path, "Video"),
         (srt_path if show_subtitles else None, "Caption"),
         (hook_image, "Hook image"),
+        (thumbnail_image, "Thumbnail image"),
         (bg_image, "Background image"),
         (logo_path, "Logo"),
         (bgm_path, "BGM"),
@@ -314,8 +317,10 @@ def build_short(
         )
     end_sec = min(end_sec, video_duration)
 
-    still_ts = parse_timestamp(hook_at) if hook_at else min(start_sec + clip_duration * 0.75, end_sec - 0.5)
-    still_ts = max(start_sec, min(still_ts, end_sec - 0.2))
+    still_ts = parse_timestamp(hook_at) if hook_at else start_sec
+    still_ts = max(0.0, min(still_ts, max(0.0, video_duration - 0.1)))
+    thumb_ts = parse_timestamp(thumbnail_at) if thumbnail_at else still_ts
+    thumb_ts = max(0.0, min(thumb_ts, max(0.0, video_duration - 0.1)))
 
     normalized_srt, hook_caption, was_shifted = prepare_srt(
         srt_path,
@@ -662,10 +667,28 @@ def build_short(
             cwd=tmp_dir,
         )
 
-    run([
-        "ffmpeg", "-y", "-ss", "0.5", "-i", str(final_output),
-        "-frames:v", "1", "-q:v", "2", str(thumb_path),
-    ])
+    thumb_vf = (
+        "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
+        "crop=1080:1920,setsar=1,format=yuvj420p"
+    )
+    if thumbnail_image:
+        run([
+            "ffmpeg", "-y", "-i", str(thumbnail_image),
+            "-frames:v", "1", "-vf", thumb_vf,
+            "-f", "image2", "-q:v", "2", str(thumb_path),
+        ])
+    elif hook_image and not thumbnail_at:
+        run([
+            "ffmpeg", "-y", "-i", str(hook_image),
+            "-frames:v", "1", "-vf", thumb_vf,
+            "-f", "image2", "-q:v", "2", str(thumb_path),
+        ])
+    else:
+        run([
+            "ffmpeg", "-y", "-ss", f"{thumb_ts:.2f}", "-i", str(video_path),
+            "-frames:v", "1", "-vf", thumb_vf,
+            "-f", "image2", "-q:v", "2", str(thumb_path),
+        ])
 
     log_line(f"Done -> {final_output}\nThumbnail -> {thumb_path}")
     return final_output
@@ -712,6 +735,8 @@ def main() -> None:
     )
     parser.add_argument("--no-hook-caption", action="store_true", default=False, help="Omit 0-3s opening hook caption")
     parser.add_argument("--no-subtitles", action="store_true", default=False, help="Omit 3s+ dialogue subtitles")
+    parser.add_argument("--thumbnail-image", type=Path, default=None, help="Approved thumbnail image to normalize to 1080x1920 JPEG")
+    parser.add_argument("--thumbnail-at", type=str, default=None, help="Timestamp in source for companion 1080x1920 JPEG thumbnail")
 
     parser.add_argument("--logo", type=Path, default=None)
     parser.add_argument(
@@ -774,6 +799,8 @@ def main() -> None:
             quality=args.quality,
             show_hook_caption=not args.no_hook_caption,
             show_subtitles=not args.no_subtitles,
+            thumbnail_image=args.thumbnail_image.expanduser().resolve() if args.thumbnail_image else None,
+            thumbnail_at=args.thumbnail_at,
         )
     except Exception as exc:
         log_line(f"Error: {exc}", error=True)

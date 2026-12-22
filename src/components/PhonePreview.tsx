@@ -32,6 +32,8 @@ interface PhonePreviewProps {
   channelName?: string;
   allAssets: AssetItem[];
   requestedPhase?: { phase: 'thumbnail' | 'intro' | 'clip'; nonce: number };
+  isThumbnailLoading?: boolean;
+  thumbnailLoadingLabel?: string;
 }
 
 function logoPositionClass(pos: LogoPosition): string {
@@ -83,6 +85,8 @@ export function PhonePreview({
   channelName = '@channel',
   allAssets,
   requestedPhase,
+  isThumbnailLoading = false,
+  thumbnailLoadingLabel,
 }: PhonePreviewProps) {
   const clipDuration = Math.max(15, parseRangeToDuration(config.range));
   const totalDuration = INTRO_STILL_DURATION_SECONDS + clipDuration;
@@ -341,6 +345,8 @@ export function PhonePreview({
               src={thumbnailSrc}
               alt="Video still thumbnail preview"
               fallbackLabel="No still thumbnail selected"
+              isLoading={isThumbnailLoading}
+              loadingLabel={thumbnailLoadingLabel}
               className="h-full w-full object-cover"
             />
             <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/10 to-black/80" />
@@ -405,6 +411,8 @@ export function PhonePreview({
             <MediaFallbackImage
               src={introSrc}
               alt="3.0s Still Intro Frame"
+              isLoading={isThumbnailLoading}
+              loadingLabel={thumbnailLoadingLabel}
               className="h-full w-full object-cover brightness-75"
             />
             <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/30 to-black/70" />

@@ -759,6 +759,9 @@ class GenerateClipThumbnailRequest(BaseModel):
     sourceVideoId: str | None = None
     diskPath: str | None = None
     timestampSeconds: float | None = None
+    aspect: Literal["16:9", "9:16"] = "16:9"
+    thumbnailSource: Literal["start", "custom-timestamp", "upload"] = "start"
+    customImageDataUrl: str | None = None
 
 
 class AudioChunksRequest(BaseModel):
@@ -834,6 +837,10 @@ class RenderConfigReq(BaseModel):
     youtubeTitle: str = ""
     youtubeDescription: str = ""
     hashtags: list[str] = []
+    thumbnailUrl: str | None = None
+    thumbnailPath: str | None = None
+    thumbnailTimestamp: float | None = None
+    thumbnailSource: Literal["start", "custom-timestamp", "upload"] | None = None
 
 
 # ---------- Endpoints ----------
@@ -1258,15 +1265,9 @@ def compute_clip_thumbnail_timestamp(range_str: str) -> float:
         return 0.0
     try:
         start = parse_to_seconds(parts[0])
-        end = parse_to_seconds(parts[1])
     except ValueError:
         return 0.0
-    if end <= start:
-        return max(0.0, start)
-    duration = end - start
-    offset = min(2.0, duration * 0.2)
-    target = min(end - 0.1, start + offset)
-    return round(max(start, target), 2)
+    return round(max(0.0, start), 2)
 
 
 def adjust_timestamp_for_section(
@@ -1313,39 +1314,17 @@ def generate_clip_thumbnail(
     project_id: str,
     req: GenerateClipThumbnailRequest,
 ) -> dict[str, Any]:
+    import base64
+
     pdir = resolve_project_dir(project_id)
     if not shutil.which("ffmpeg"):
         raise HTTPException(status_code=500, detail="ffmpeg is not installed or not in PATH.")
 
-    meta = read_meta(pdir)
-    video_path = resolve_project_source_video(
-        pdir,
-        meta,
-        source_video_id=req.sourceVideoId,
-        disk_path=req.diskPath,
+    target_w, target_h = (1080, 1920) if req.aspect == "9:16" else (1280, 720)
+    thumb_vf = (
+        f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={target_w}:{target_h},setsar=1,format=yuvj420p"
     )
-    if video_path is None or not video_path.is_file():
-        raise HTTPException(
-            status_code=404,
-            detail="Could not locate the source video on disk to extract a thumbnail frame.",
-        )
-
-    raw_ts = (
-        float(req.timestampSeconds)
-        if req.timestampSeconds is not None and req.timestampSeconds >= 0
-        else compute_clip_thumbnail_timestamp(req.range)
-    )
-    source_meta = meta.get("source") or {}
-    seek_seconds = adjust_timestamp_for_section(
-        raw_ts,
-        source_meta.get("section_range"),
-        bool(source_meta.get("is_trimmed")),
-    )
-
-    info, cache_dirty = probe_media_cached(video_path, meta)
-    duration = float(info.get("duration") or 0.0)
-    if duration > 0.2:
-        seek_seconds = round(min(seek_seconds, max(0.0, duration - 0.1)), 2)
 
     safe_clip_id = sanitize_clip_id(req.clipId)
     thumb_dir = pdir / "captions" / "thumbnails"
@@ -1353,38 +1332,124 @@ def generate_clip_thumbnail(
     thumb_path = thumb_dir / f"{safe_clip_id}.jpg"
     rel_path = f"captions/thumbnails/{safe_clip_id}.jpg"
 
-    res = subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-ss",
-            f"{seek_seconds:.2f}",
-            "-i",
-            str(video_path),
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale='min(960,iw)':-1",
-            "-q:v",
-            "3",
-            str(thumb_path),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode != 0 or not thumb_path.is_file():
-        stderr = (res.stderr or "").strip()
-        log_event(
-            f"Thumbnail extraction failed for '{project_id}' clip '{req.clipId}': {stderr[-240:]}",
-            error=True,
+    meta = read_meta(pdir)
+    cache_dirty = False
+    thumb_source = req.thumbnailSource
+    seek_seconds = 0.0
+
+    if req.customImageDataUrl and req.customImageDataUrl.strip():
+        thumb_source = "upload"
+        raw_data_url = req.customImageDataUrl.strip()
+        if "," not in raw_data_url or not raw_data_url.startswith("data:image/"):
+            raise HTTPException(status_code=400, detail="Invalid custom image data URL.")
+        header, b64_payload = raw_data_url.split(",", 1)
+        ext = ".jpg"
+        if "image/png" in header:
+            ext = ".png"
+        elif "image/webp" in header:
+            ext = ".webp"
+        try:
+            img_bytes = base64.b64decode(b64_payload)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 image payload: {exc}")
+        with tempfile.TemporaryDirectory(prefix="vss_thumb_up_") as tmp_dir:
+            src_img = Path(tmp_dir) / f"upload{ext}"
+            src_img.write_bytes(img_bytes)
+            res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(src_img),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    thumb_vf,
+                    "-f",
+                    "image2",
+                    "-q:v",
+                    "2",
+                    str(thumb_path),
+                ],
+                capture_output=True,
+                text=True,
+            )
+        if res.returncode != 0 or not thumb_path.is_file():
+            stderr = (res.stderr or "").strip()
+            raise HTTPException(
+                status_code=500,
+                detail=f"ffmpeg failed to normalize uploaded thumbnail: {stderr[-240:] or 'unknown error'}",
+            )
+        seek_seconds = (
+            round(max(0.0, float(req.timestampSeconds)), 2)
+            if req.timestampSeconds is not None
+            else compute_clip_thumbnail_timestamp(req.range)
         )
-        raise HTTPException(
-            status_code=500,
-            detail=f"ffmpeg failed to extract thumbnail frame: {stderr[-240:] or 'unknown error'}",
+    else:
+        video_path = resolve_project_source_video(
+            pdir,
+            meta,
+            source_video_id=req.sourceVideoId,
+            disk_path=req.diskPath,
         )
+        if video_path is None or not video_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail="Could not locate the source video on disk to extract a thumbnail frame.",
+            )
+
+        raw_ts = (
+            float(req.timestampSeconds)
+            if req.timestampSeconds is not None and req.timestampSeconds >= 0
+            else compute_clip_thumbnail_timestamp(req.range)
+        )
+        source_meta = meta.get("source") or {}
+        seek_seconds = adjust_timestamp_for_section(
+            raw_ts,
+            source_meta.get("section_range"),
+            bool(source_meta.get("is_trimmed")),
+        )
+
+        info, cache_dirty = probe_media_cached(video_path, meta)
+        duration = float(info.get("duration") or 0.0)
+        if duration > 0.2:
+            seek_seconds = round(min(seek_seconds, max(0.0, duration - 0.1)), 2)
+
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-ss",
+                f"{seek_seconds:.2f}",
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-vf",
+                thumb_vf,
+                "-f",
+                "image2",
+                "-q:v",
+                "2",
+                str(thumb_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0 or not thumb_path.is_file():
+            stderr = (res.stderr or "").strip()
+            log_event(
+                f"Thumbnail extraction failed for '{project_id}' clip '{req.clipId}': {stderr[-240:]}",
+                error=True,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=f"ffmpeg failed to extract thumbnail frame: {stderr[-240:] or 'unknown error'}",
+            )
 
     cache_bust = int(time.time() * 1000)
     thumb_url = f"/files/{pdir.name}/{rel_path}?v={cache_bust}"
+    dimensions = {"width": target_w, "height": target_h}
 
     clips = meta.get("analyzedClips") or []
     updated = False
@@ -1393,6 +1458,8 @@ def generate_clip_thumbnail(
             clip["thumbnailUrl"] = thumb_url
             clip["thumbnailPath"] = rel_path
             clip["thumbnailTimestamp"] = seek_seconds
+            clip["thumbnailSource"] = thumb_source
+            clip["thumbnailDimensions"] = dimensions
             updated = True
             break
     if updated:
@@ -1411,13 +1478,15 @@ def generate_clip_thumbnail(
         write_meta(pdir, meta)
 
     log_event(
-        f"Extracted analysis thumbnail for '{project_id}' clip '{req.clipId}' at {seek_seconds:.2f}s -> {rel_path}"
+        f"Saved analysis thumbnail ({target_w}x{target_h} JPEG, source={thumb_source}) for '{project_id}' clip '{req.clipId}' at {seek_seconds:.2f}s -> {rel_path}"
     )
     return {
         "clipId": req.clipId,
         "thumbnailUrl": thumb_url,
         "thumbnailPath": rel_path,
         "thumbnailTimestamp": seek_seconds,
+        "thumbnailSource": thumb_source,
+        "thumbnailDimensions": dimensions,
     }
 
 
@@ -1815,6 +1884,18 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
             cmd.extend(["--hook-image", str(hook_img)])
     elif hook_at:
         cmd.extend(["--hook-at", hook_at])
+
+    if req.thumbnailPath:
+        candidate_thumb = (pdir / req.thumbnailPath).resolve()
+        if candidate_thumb.is_relative_to(pdir.resolve()) and candidate_thumb.is_file():
+            cmd.extend(["--thumbnail-image", str(candidate_thumb)])
+    elif req.thumbnailTimestamp is not None and req.thumbnailTimestamp >= 0:
+        thumb_at = adjust_timestamp_for_section(
+            float(req.thumbnailTimestamp),
+            source_meta.get("section_range"),
+            bool(source_meta.get("is_trimmed")),
+        )
+        cmd.extend(["--thumbnail-at", f"{thumb_at:.2f}"])
 
     if req.bgMode == "image":
         bg_img = resolve_asset_file(pdir, req.bgImagePath or req.bgImageAssetId)
