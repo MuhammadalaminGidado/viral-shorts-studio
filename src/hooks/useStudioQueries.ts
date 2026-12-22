@@ -381,6 +381,27 @@ export function useGenerateCaptions() {
   });
 }
 
+export function useGenerateClipThumbnail(projectId: string | null, cfg: RunnerConfig) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (req: {
+      clipId: string;
+      range: string;
+      sourceVideoId?: string;
+      diskPath?: string;
+      fallbackThumbnailUrl?: string;
+    }) => {
+      if (!projectId) throw new Error('Select a project first.');
+      return studioApi.generateClipThumbnail(projectId, req, cfg);
+    },
+    onSuccess: () => {
+      if (projectId) {
+        queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+      }
+    },
+  });
+}
+
 export function useRenderShort(projectId: string | null, cfg: RunnerConfig) {
   const queryClient = useQueryClient();
   return useMutation({

@@ -16,6 +16,10 @@ import type {
   SourceVideo,
   ViralClip,
 } from '../types/studio';
+import {
+  extractBrowserVideoFrame,
+  getClipThumbnailTimestampSeconds,
+} from '../utils/analysisThumbnail';
 import { extractMediaForTranscription } from '../utils/audioExtractor';
 import {
   computeChunkedTranscriptionProgress,
@@ -418,6 +422,94 @@ export const studioApi = {
     }
   },
 
+  async generateClipThumbnail(
+    projectId: string,
+    req: {
+      clipId: string;
+      range: string;
+      sourceVideoId?: string;
+      diskPath?: string;
+      fallbackThumbnailUrl?: string;
+    },
+    cfg: RunnerConfig
+  ): Promise<{
+    clipId: string;
+    thumbnailUrl: string;
+    thumbnailPath?: string;
+    thumbnailTimestamp: number;
+  }> {
+    const timestampSeconds = getClipThumbnailTimestampSeconds(req.range);
+    if (!cfg.mockMode) {
+      return fetchJson<{
+        clipId: string;
+        thumbnailUrl: string;
+        thumbnailPath?: string;
+        thumbnailTimestamp: number;
+      }>(
+        `${cfg.localApiUrl}/api/projects/${encodeURIComponent(projectId)}/analysis/thumbnail`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clipId: req.clipId,
+            range: req.range,
+            sourceVideoId: req.sourceVideoId || undefined,
+            diskPath: req.diskPath?.trim() || undefined,
+            timestampSeconds,
+          }),
+        }
+      );
+    }
+
+    const candidateFile =
+      (req.sourceVideoId ? localFileRegistry.get(req.sourceVideoId) : undefined) ??
+      localFileRegistry.get(`adhoc-${projectId}`);
+
+    let thumbnailUrl = '';
+    if (
+      candidateFile &&
+      (candidateFile.type.startsWith('video/') ||
+        /\.(mp4|mov|mkv|webm|m4v)$/i.test(candidateFile.name))
+    ) {
+      thumbnailUrl = await extractBrowserVideoFrame(candidateFile, timestampSeconds);
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      const project = mockLocalStore.getProject(projectId);
+      const matchedSource =
+        project?.sources.find((s) => s.id === req.sourceVideoId) ?? project?.sources[0];
+      thumbnailUrl =
+        req.fallbackThumbnailUrl ||
+        matchedSource?.thumbnailUrl ||
+        project?.thumbnailUrl ||
+        '';
+    }
+
+    if (!thumbnailUrl) {
+      throw new Error(
+        'No source video frame is available yet. Import a source video or attach a local video file first.'
+      );
+    }
+
+    mockLocalStore.updateProjectData(projectId, (p) => ({
+      ...p,
+      analyzedClips: p.analyzedClips.map((c) =>
+        c.id === req.clipId
+          ? {
+              ...c,
+              thumbnailUrl,
+              thumbnailTimestamp: timestampSeconds,
+            }
+          : c
+      ),
+    }));
+
+    return {
+      clipId: req.clipId,
+      thumbnailUrl,
+      thumbnailTimestamp: timestampSeconds,
+    };
+  },
+
   async saveRenderConfig(
     projectId: string,
     config: RenderConfig,
@@ -475,8 +567,22 @@ export const studioApi = {
   },
 
   // Server-side Gemini AI endpoints (always served by Express /api/ai/*)
-  async analyzeViralClips(req: AnalyzeClipsRequest): Promise<{ clips: ViralClip[] }> {
-    return fetchJson<{ clips: ViralClip[] }>('/api/ai/analyze', {
+  async clearAiCache(): Promise<{ ok: boolean; cleared: number }> {
+    return fetchJson<{ ok: boolean; cleared: number }>('/api/ai/cache', {
+      method: 'DELETE',
+    });
+  },
+
+  async analyzeViralClips(req: AnalyzeClipsRequest): Promise<{
+    clips: ViralClip[];
+    cached?: boolean;
+    tokensSaved?: number;
+  }> {
+    return fetchJson<{
+      clips: ViralClip[];
+      cached?: boolean;
+      tokensSaved?: number;
+    }>('/api/ai/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
@@ -488,11 +594,16 @@ export const studioApi = {
     mimeType: string;
     offsetSeconds: number;
     filename?: string;
-  }): Promise<{ transcript: string }> {
+    bypassCache?: boolean;
+  }): Promise<{ transcript: string; cached?: boolean; tokensSaved?: number }> {
     const transientStatuses = new Set([429, 502, 503, 504]);
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        return await fetchJson<{ transcript: string }>('/api/ai/transcribe', {
+        return await fetchJson<{
+          transcript: string;
+          cached?: boolean;
+          tokensSaved?: number;
+        }>('/api/ai/transcribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(req),
@@ -1011,12 +1122,16 @@ export const studioApi = {
     title: string;
     description: string;
     hashtags: string[];
+    cached?: boolean;
+    tokensSaved?: number;
   }> {
     return fetchJson<{
       srtContent: string;
       title: string;
       description: string;
       hashtags: string[];
+      cached?: boolean;
+      tokensSaved?: number;
     }>('/api/ai/captions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

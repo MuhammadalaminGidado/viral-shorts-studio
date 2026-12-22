@@ -3,9 +3,12 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
   FileAudio,
   FileText,
   FolderOpen,
+  Image as ImageIcon,
+  Loader2,
   RotateCcw,
   Save,
   Sliders,
@@ -25,7 +28,7 @@ import {
 import { getUtf8ByteLength } from '../utils/fileSize';
 import { validateBrowserMediaSize } from '../utils/audioExtractor';
 import type { ProgressUpdate } from '../utils/processProgress';
-import { parseSrt } from '../utils/timecode';
+import { formatSecondsToTimecode, parseSrt } from '../utils/timecode';
 import {
   buildCheckpointKey,
   clearTranscriptionCheckpoint,
@@ -34,7 +37,9 @@ import {
   loadTranscriptionCheckpoint,
 } from '../utils/transcriptionCheckpoint';
 import { DownloadPreviewModal } from './DownloadPreviewModal';
+import { MediaFallbackImage } from './MediaFallbackImage';
 import { ProcessProgressBar } from './ProcessProgressBar';
+import { ThumbnailPreviewModal } from './ThumbnailPreviewModal';
 
 interface ViralAnalysisTabProps {
   project: ProjectData;
@@ -48,10 +53,14 @@ interface ViralAnalysisTabProps {
   isGeneratingCaptions: boolean;
   captionsError: string | null;
   isSavingCaptions: boolean;
+  lastAnalysisCacheSaved?: number | null;
+  lastCaptionsCacheSaved?: number | null;
+  onClearAiCache: () => Promise<{ ok: boolean; cleared: number }>;
   onRunAnalysis: (payload: {
     transcript: string;
     youtubeUrl: string;
     projectTitle: string;
+    bypassCache?: boolean;
   }) => void;
   onSaveSourceDiskPath: (sourceVideoId: string, diskPath: string) => void;
   onAnalyzeLocalVideo: (
@@ -64,8 +73,24 @@ interface ViralAnalysisTabProps {
     },
     onTranscriptReady: (transcript: string) => void
   ) => Promise<void>;
-  onGenerateAndOpenStudio: (clip: ViralClip, openStudioAfter: boolean) => Promise<void>;
+  onGenerateAndOpenStudio: (
+    clip: ViralClip,
+    openStudioAfter: boolean,
+    bypassCache?: boolean
+  ) => Promise<void>;
   onSaveCaptions: (bundle: ClipCaptionBundle) => void;
+  onGenerateClipThumbnail: (req: {
+    clipId: string;
+    range: string;
+    sourceVideoId?: string;
+    diskPath?: string;
+    fallbackThumbnailUrl?: string;
+  }) => Promise<{
+    clipId: string;
+    thumbnailUrl: string;
+    thumbnailPath?: string;
+    thumbnailTimestamp: number;
+  }>;
   onOpenInStudio: (bundle: ClipCaptionBundle, clip?: ViralClip) => void;
 }
 
@@ -81,11 +106,15 @@ export function ViralAnalysisTab({
   isGeneratingCaptions,
   captionsError,
   isSavingCaptions,
+  lastAnalysisCacheSaved,
+  lastCaptionsCacheSaved,
+  onClearAiCache,
   onRunAnalysis,
   onSaveSourceDiskPath,
   onAnalyzeLocalVideo,
   onGenerateAndOpenStudio,
   onSaveCaptions,
+  onGenerateClipThumbnail,
   onOpenInStudio,
 }: ViralAnalysisTabProps) {
   const [transcript, setTranscript] = useState(project.transcript || '');
@@ -122,6 +151,16 @@ export function ViralAnalysisTab({
     mimeType: string;
     fileType: string;
   } | null>(null);
+  const [generatingClipId, setGeneratingClipId] = useState<string | null>(null);
+  const [batchThumbProgress, setBatchThumbProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
+  const [thumbErrors, setThumbErrors] = useState<Record<string, string>>({});
+  const [batchThumbError, setBatchThumbError] = useState<string | null>(null);
+  const [previewClipId, setPreviewClipId] = useState<string | null>(null);
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
+  const [isClearingCache, setIsClearingCache] = useState(false);
 
   const effectiveSource =
     project.sources.find((s) => s.id === selectedSourceId) ??
@@ -324,6 +363,60 @@ export function ViralAnalysisTab({
     updatedAt: new Date().toISOString(),
   });
 
+  const previewClip =
+    previewClipId ? project.analyzedClips.find((c) => c.id === previewClipId) ?? null : null;
+
+  const isBatchGeneratingThumbs = batchThumbProgress !== null;
+  const isBusyGeneratingThumbs = isBatchGeneratingThumbs || generatingClipId !== null;
+
+  const generateThumbnailForClip = async (clip: ViralClip): Promise<boolean> => {
+    setGeneratingClipId(clip.id);
+    setThumbErrors((prev) => {
+      if (!(clip.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[clip.id];
+      return next;
+    });
+    try {
+      await onGenerateClipThumbnail({
+        clipId: clip.id,
+        range: clip.range,
+        sourceVideoId: effectiveSource?.id,
+        diskPath: cleanDiskPath || effectiveSource?.localDiskPath || undefined,
+        fallbackThumbnailUrl: effectiveSource?.thumbnailUrl || project.thumbnailUrl,
+      });
+      return true;
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to extract frame thumbnail.';
+      setThumbErrors((prev) => ({ ...prev, [clip.id]: message }));
+      return false;
+    } finally {
+      setGeneratingClipId((current) => (current === clip.id ? null : current));
+    }
+  };
+
+  const handleGenerateAllThumbnails = async () => {
+    const clips = project.analyzedClips;
+    if (clips.length === 0 || isBusyGeneratingThumbs) return;
+    setBatchThumbError(null);
+    setBatchThumbProgress({ completed: 0, total: clips.length });
+    const failedTitles: string[] = [];
+    for (let i = 0; i < clips.length; i += 1) {
+      const ok = await generateThumbnailForClip(clips[i]);
+      if (!ok) {
+        failedTitles.push(`#${clips[i].rank}`);
+      }
+      setBatchThumbProgress({ completed: i + 1, total: clips.length });
+    }
+    setBatchThumbProgress(null);
+    if (failedTitles.length > 0) {
+      setBatchThumbError(
+        `Could not generate thumbnails for ${failedTitles.join(', ')}. Check individual cards for details.`
+      );
+    }
+  };
+
   return (
     <div className="space-y-8">
       {/* Section 1: Transcript & Gemini Viral Discovery */}
@@ -337,14 +430,46 @@ export function ViralAnalysisTab({
               Identifies up to 10 high-retention 15–55s moments with spoiler-free 3–8 word intro hooks.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setTranscript(SAMPLE_TRANSCRIPT)}
-            className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap shrink-0"
-          >
-            Load Sample Transcript
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="clear-ai-cache-btn"
+              disabled={isClearingCache}
+              onClick={() => {
+                setIsClearingCache(true);
+                void onClearAiCache()
+                  .then((res) => {
+                    setCacheNotice(
+                      res.cleared > 0
+                        ? `Cleared ${res.cleared} cached result${res.cleared === 1 ? '' : 's'}.`
+                        : 'AI token cache is already empty.'
+                    );
+                    window.setTimeout(() => setCacheNotice(null), 2500);
+                  })
+                  .catch(() => {
+                    setCacheNotice('Could not clear AI cache.');
+                    window.setTimeout(() => setCacheNotice(null), 2500);
+                  })
+                  .finally(() => setIsClearingCache(false));
+              }}
+              className="rounded-md border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40 whitespace-nowrap shrink-0"
+            >
+              {isClearingCache ? 'Clearing...' : 'Clear AI Cache'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTranscript(SAMPLE_TRANSCRIPT)}
+              className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap shrink-0"
+            >
+              Load Sample Transcript
+            </button>
+          </div>
         </div>
+        {cacheNotice ? (
+          <p className="mb-3 text-xs text-zinc-400" role="status">
+            {cacheNotice}
+          </p>
+        ) : null}
 
         <div className="grid grid-cols-1 gap-4">
           {/* Local Source Video Transcription Selector */}
@@ -610,30 +735,39 @@ export function ViralAnalysisTab({
             />
           ) : null}
 
-          <div className="flex flex-wrap items-center justify-end gap-2.5">
-            <button
-              type="button"
-              onClick={handleAnalyzeLocalClick}
-              disabled={!canTranscribeLocal || isTranscribingLocal || isAnalyzing}
-              className="inline-flex items-center gap-2 rounded-md border border-amber-500/60 bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-amber-300 transition-colors hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap shrink-0"
-            >
-              <FileAudio className="h-3.5 w-3.5" />
-              <span>
-                {isTranscribingLocal
-                  ? 'Transcribing & Analyzing...'
-                  : 'Transcribe & Analyze Video'}
-              </span>
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0 text-xs text-zinc-400">
+              {lastAnalysisCacheSaved ? (
+                <span data-testid="analysis-cache-hit-note" className="text-emerald-400">
+                  Loaded from token cache · saved ~{lastAnalysisCacheSaved.toLocaleString()} tokens
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={handleAnalyzeLocalClick}
+                disabled={!canTranscribeLocal || isTranscribingLocal || isAnalyzing}
+                className="inline-flex items-center gap-2 rounded-md border border-amber-500/60 bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-amber-300 transition-colors hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                <FileAudio className="h-3.5 w-3.5" />
+                <span>
+                  {isTranscribingLocal
+                    ? 'Transcribing & Analyzing...'
+                    : 'Transcribe & Analyze Video'}
+                </span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleAnalyzeClick}
-              disabled={isAnalyzing || isTranscribingLocal}
-              className="inline-flex items-center gap-2 rounded-md bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{isAnalyzing ? 'Analyzing Transcript...' : 'Analyze Viral Moments'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleAnalyzeClick}
+                disabled={isAnalyzing || isTranscribingLocal}
+                className="inline-flex items-center gap-2 rounded-md bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{isAnalyzing ? 'Analyzing Transcript...' : 'Analyze Viral Moments'}</span>
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -652,7 +786,25 @@ export function ViralAnalysisTab({
               </span>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="generate-all-thumbnails-btn"
+                disabled={project.analyzedClips.length === 0 || isBusyGeneratingThumbs}
+                onClick={() => void handleGenerateAllThumbnails()}
+                className="inline-flex items-center gap-1.5 rounded border border-amber-500/60 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-40 whitespace-nowrap"
+              >
+                {isBatchGeneratingThumbs ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <ImageIcon className="h-3 w-3" />
+                )}
+                <span>
+                  {isBatchGeneratingThumbs && batchThumbProgress
+                    ? `Generating ${batchThumbProgress.completed}/${batchThumbProgress.total}...`
+                    : 'Generate All'}
+                </span>
+              </button>
               <button
                 type="button"
                 data-testid="download-moments-json-btn"
@@ -691,6 +843,11 @@ export function ViralAnalysisTab({
               </button>
             </div>
           </div>
+          {batchThumbError ? (
+            <p className="text-xs text-red-400" role="alert">
+              {batchThumbError}
+            </p>
+          ) : null}
           {(project.viralMomentsJsonPath || project.viralMomentsMdPath) ? (
             <p className="font-mono text-[11px] text-zinc-500">
               Saved: {[project.viralMomentsJsonPath, project.viralMomentsMdPath].filter(Boolean).join(' · ')}
@@ -751,18 +908,117 @@ export function ViralAnalysisTab({
                       </div>
                     </div>
 
-                    <div className="mt-3 rounded border border-zinc-800/80 bg-zinc-950/70 px-3 py-2">
-                      <div className="text-[11px] text-zinc-500">
-                        3.0s Still Intro Hook
+                    <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-start">
+                      {/* 16:9 Moment Preview Thumbnail */}
+                      <div className="w-full sm:w-44 shrink-0 space-y-1.5">
+                        {clip.thumbnailUrl ? (
+                          <button
+                            type="button"
+                            data-testid={`moment-thumbnail-${clip.id}`}
+                            onClick={() => setPreviewClipId(clip.id)}
+                            className="group relative block aspect-video w-full overflow-hidden rounded-md border border-zinc-800 bg-black text-left focus:outline-none focus:ring-2 focus:ring-amber-500"
+                            aria-label={`Preview thumbnail for moment #${clip.rank}: ${clip.title}`}
+                          >
+                            <MediaFallbackImage
+                              src={clip.thumbnailUrl}
+                              alt={`Moment #${clip.rank} preview frame`}
+                              fallbackLabel="Preview unavailable"
+                              className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                            />
+                            <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/45">
+                              <span className="inline-flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 text-[11px] font-medium text-zinc-100 opacity-0 transition-opacity group-hover:opacity-100">
+                                <Eye className="h-3 w-3 text-amber-400" />
+                                <span>Preview</span>
+                              </span>
+                            </div>
+                            {clip.thumbnailTimestamp != null ? (
+                              <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-black/80 px-1 py-0.5 font-mono text-[10px] text-zinc-100 tabular-nums">
+                                {formatSecondsToTimecode(clip.thumbnailTimestamp)}
+                              </span>
+                            ) : null}
+                            {generatingClipId === clip.id ? (
+                              <div className="absolute inset-0 flex items-center justify-center bg-black/65">
+                                <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                              </div>
+                            ) : null}
+                          </button>
+                        ) : (
+                          <div
+                            data-testid={`moment-thumbnail-empty-${clip.id}`}
+                            className="flex aspect-video w-full flex-col items-center justify-center gap-1 rounded-md border border-dashed border-zinc-800 bg-zinc-950/60 px-2 text-center"
+                          >
+                            {generatingClipId === clip.id ? (
+                              <>
+                                <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                                <span className="text-[11px] text-zinc-400">Capturing frame...</span>
+                              </>
+                            ) : (
+                              <>
+                                <ImageIcon className="h-4 w-4 text-zinc-600" />
+                                <span className="text-[11px] text-zinc-500">No frame yet</span>
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid={`generate-thumbnail-btn-${clip.id}`}
+                            disabled={isBusyGeneratingThumbs}
+                            onClick={() => void generateThumbnailForClip(clip)}
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                          >
+                            {generatingClipId === clip.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <ImageIcon className="h-3 w-3 text-amber-400" />
+                            )}
+                            <span>
+                              {generatingClipId === clip.id
+                                ? 'Generating...'
+                                : clip.thumbnailUrl
+                                  ? 'Regenerate'
+                                  : 'Generate'}
+                            </span>
+                          </button>
+
+                          {clip.thumbnailUrl ? (
+                            <button
+                              type="button"
+                              data-testid={`preview-thumbnail-btn-${clip.id}`}
+                              onClick={() => setPreviewClipId(clip.id)}
+                              className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap"
+                              aria-label={`Open full preview for moment #${clip.rank}`}
+                            >
+                              <Eye className="h-3 w-3" />
+                              <span>Preview</span>
+                            </button>
+                          ) : null}
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-xs font-medium text-zinc-100">
-                        “{clip.hookCaption}”
+
+                      <div className="min-w-0 flex-1 space-y-2.5">
+                        <div className="rounded border border-zinc-800/80 bg-zinc-950/70 px-3 py-2">
+                          <div className="text-[11px] text-zinc-500">
+                            3.0s Still Intro Hook
+                          </div>
+                          <div className="mt-0.5 text-xs font-medium text-zinc-100">
+                            “{clip.hookCaption}”
+                          </div>
+                        </div>
+
+                        <p className="text-xs leading-relaxed text-zinc-400">
+                          {clip.hookMechanism}
+                        </p>
                       </div>
                     </div>
 
-                    <p className="mt-2.5 text-xs leading-relaxed text-zinc-400">
-                      {clip.hookMechanism}
-                    </p>
+                    {thumbErrors[clip.id] ? (
+                      <p className="mt-2 text-xs text-red-400" role="alert">
+                        {thumbErrors[clip.id]}
+                      </p>
+                    ) : null}
 
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800/70">
                       <button
@@ -824,13 +1080,19 @@ export function ViralAnalysisTab({
               <button
                 type="button"
                 disabled={isGeneratingCaptions}
-                onClick={() => void onGenerateAndOpenStudio(selectedClip, false)}
+                onClick={() => void onGenerateAndOpenStudio(selectedClip, false, true)}
                 className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap shrink-0"
               >
                 {isGeneratingCaptions ? 'Generating...' : 'Regenerate with Gemini'}
               </button>
             ) : null}
           </div>
+
+          {lastCaptionsCacheSaved ? (
+            <p data-testid="captions-cache-hit-note" className="text-xs text-emerald-400">
+              Loaded from token cache · saved ~{lastCaptionsCacheSaved.toLocaleString()} tokens
+            </p>
+          ) : null}
 
           {captionsError ? (
             <p className="text-xs text-red-400" role="alert">
@@ -1017,6 +1279,60 @@ export function ViralAnalysisTab({
           </div>
         </section>
       </div>
+      <ThumbnailPreviewModal
+        isOpen={Boolean(previewClip)}
+        onClose={() => setPreviewClipId(null)}
+        title={previewClip?.title ?? ''}
+        subtitle={
+          previewClip ? `Moment #${previewClip.rank} · ${previewClip.range}` : undefined
+        }
+        imageUrl={previewClip?.thumbnailUrl}
+        initialAspect="16:9"
+        allowAspectToggle
+        durationLabel={previewClip ? `${previewClip.duration}s` : undefined}
+        hookText={previewClip?.hookCaption}
+        tagline={previewClip ? resolveClipTagline(previewClip) : undefined}
+        metadata={
+          previewClip
+            ? [
+                previewClip.range,
+                `${previewClip.duration}s`,
+                `${previewClip.viralScore}/100 viral score`,
+                ...(previewClip.thumbnailTimestamp != null
+                  ? [`Frame @ ${formatSecondsToTimecode(previewClip.thumbnailTimestamp)}`]
+                  : []),
+              ]
+            : []
+        }
+        pathLabel={previewClip?.thumbnailPath}
+        actions={
+          previewClip ? (
+            <button
+              type="button"
+              disabled={isGeneratingCaptions}
+              onClick={() => {
+                const target = previewClip;
+                const existingBundle = project.captionsByClip[target.id];
+                setSelectedClipId(target.id);
+                setPreviewClipId(null);
+                if (existingBundle) {
+                  onOpenInStudio(existingBundle, target);
+                } else {
+                  void onGenerateAndOpenStudio(target, true);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Sliders className="h-3.5 w-3.5" />
+              <span>
+                {project.captionsByClip[previewClip.id]
+                  ? 'Open in Studio'
+                  : 'Generate SRT & Open in Studio'}
+              </span>
+            </button>
+          ) : undefined
+        }
+      />
       <DownloadPreviewModal
         isOpen={Boolean(pendingExport)}
         title={pendingExport?.title}

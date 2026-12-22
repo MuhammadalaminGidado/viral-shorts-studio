@@ -81,6 +81,9 @@ export interface ViralClip {
   hookMechanism: string;
   hookCaption: string; // 3-8 words spoiler-free opening hook
   transcriptExcerpt?: string;
+  thumbnailUrl?: string;
+  thumbnailPath?: string;
+  thumbnailTimestamp?: number;
 }
 
 export interface SrtCue {
@@ -262,6 +265,7 @@ export interface AnalyzeClipsRequest {
   youtubeUrl?: string;
   transcript: string;
   projectTitle?: string;
+  bypassCache?: boolean;
 }
 
 export interface GenerateCaptionsRequest {
@@ -269,4 +273,5 @@ export interface GenerateCaptionsRequest {
   clipTitle: string;
   hookCaption: string;
   transcriptContext: string;
+  bypassCache?: boolean;
 }

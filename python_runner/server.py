@@ -750,6 +750,14 @@ class SaveAnalysisRequest(BaseModel):
     analyzedClips: list[dict[str, Any]] = []
 
 
+class GenerateClipThumbnailRequest(BaseModel):
+    clipId: str
+    range: str
+    sourceVideoId: str | None = None
+    diskPath: str | None = None
+    timestampSeconds: float | None = None
+
+
 class AudioChunksRequest(BaseModel):
     sourceVideoId: str | None = None
     diskPath: str | None = None
@@ -1163,6 +1171,16 @@ def write_viral_moments_files(
             "viralScore": int(clip.get("viralScore") or 0),
             "hookMechanism": str(clip.get("hookMechanism") or ""),
             "transcriptExcerpt": str(clip.get("transcriptExcerpt") or ""),
+            **(
+                {"thumbnailPath": str(clip.get("thumbnailPath"))}
+                if clip.get("thumbnailPath")
+                else {}
+            ),
+            **(
+                {"thumbnailTimestamp": float(clip["thumbnailTimestamp"])}
+                if isinstance(clip.get("thumbnailTimestamp"), (int, float))
+                else {}
+            ),
         }
         for idx, clip in enumerate(ordered)
     ]
@@ -1220,6 +1238,180 @@ def save_project_analysis(project_id: str, req: SaveAnalysisRequest) -> dict[str
         "transcriptPath": transcript_path or None,
         "viralMomentsJsonPath": json_path,
         "viralMomentsMdPath": md_path,
+    }
+
+
+def sanitize_clip_id(raw: str) -> str:
+    cleaned = re.sub(r"[^0-9A-Za-z_-]+", "_", (raw or "").strip()).strip("_")
+    return cleaned[:80] or "clip"
+
+
+def compute_clip_thumbnail_timestamp(range_str: str) -> float:
+    parts = [p.strip() for p in (range_str or "").split("-", 1)]
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return 0.0
+    try:
+        start = parse_to_seconds(parts[0])
+        end = parse_to_seconds(parts[1])
+    except ValueError:
+        return 0.0
+    if end <= start:
+        return max(0.0, start)
+    duration = end - start
+    offset = min(2.0, duration * 0.2)
+    target = min(end - 0.1, start + offset)
+    return round(max(start, target), 2)
+
+
+def adjust_timestamp_for_section(
+    target_seconds: float,
+    section_range: str | None,
+    is_trimmed: bool,
+) -> float:
+    if is_trimmed and section_range and "-" in section_range:
+        try:
+            sec_start = parse_to_seconds(section_range.split("-", 1)[0])
+            if target_seconds >= sec_start:
+                return round(max(0.0, target_seconds - sec_start), 2)
+        except ValueError:
+            pass
+    return round(max(0.0, target_seconds), 2)
+
+
+def resolve_project_source_video(
+    pdir: Path,
+    meta: dict[str, Any],
+    source_video_id: str | None = None,
+    disk_path: str | None = None,
+) -> Path | None:
+    if disk_path and disk_path.strip():
+        return resolve_allowed_media_path(disk_path)
+    source_root = (pdir / "source").resolve()
+    if source_video_id and source_video_id.strip():
+        safe_name = Path(source_video_id).name
+        candidate = (source_root / safe_name).resolve()
+        if candidate.is_relative_to(source_root) and candidate.is_file():
+            return candidate
+        saved_disk = ((meta.get("sourceMeta") or {}).get(safe_name) or {}).get("localDiskPath")
+        if saved_disk:
+            return resolve_allowed_media_path(saved_disk)
+    if source_root.is_dir():
+        for entry in sorted(source_root.iterdir()):
+            if entry.is_file() and entry.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm", ".m4v"}:
+                return entry
+    return None
+
+
+@app.post("/api/projects/{project_id}/analysis/thumbnail")
+def generate_clip_thumbnail(
+    project_id: str,
+    req: GenerateClipThumbnailRequest,
+) -> dict[str, Any]:
+    pdir = resolve_project_dir(project_id)
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(status_code=500, detail="ffmpeg is not installed or not in PATH.")
+
+    meta = read_meta(pdir)
+    video_path = resolve_project_source_video(
+        pdir,
+        meta,
+        source_video_id=req.sourceVideoId,
+        disk_path=req.diskPath,
+    )
+    if video_path is None or not video_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Could not locate the source video on disk to extract a thumbnail frame.",
+        )
+
+    raw_ts = (
+        float(req.timestampSeconds)
+        if req.timestampSeconds is not None and req.timestampSeconds >= 0
+        else compute_clip_thumbnail_timestamp(req.range)
+    )
+    source_meta = meta.get("source") or {}
+    seek_seconds = adjust_timestamp_for_section(
+        raw_ts,
+        source_meta.get("section_range"),
+        bool(source_meta.get("is_trimmed")),
+    )
+
+    info, cache_dirty = probe_media_cached(video_path, meta)
+    duration = float(info.get("duration") or 0.0)
+    if duration > 0.2:
+        seek_seconds = round(min(seek_seconds, max(0.0, duration - 0.1)), 2)
+
+    safe_clip_id = sanitize_clip_id(req.clipId)
+    thumb_dir = pdir / "captions" / "thumbnails"
+    thumb_dir.mkdir(parents=True, exist_ok=True)
+    thumb_path = thumb_dir / f"{safe_clip_id}.jpg"
+    rel_path = f"captions/thumbnails/{safe_clip_id}.jpg"
+
+    res = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            f"{seek_seconds:.2f}",
+            "-i",
+            str(video_path),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale='min(960,iw)':-1",
+            "-q:v",
+            "3",
+            str(thumb_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0 or not thumb_path.is_file():
+        stderr = (res.stderr or "").strip()
+        log_event(
+            f"Thumbnail extraction failed for '{project_id}' clip '{req.clipId}': {stderr[-240:]}",
+            error=True,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=f"ffmpeg failed to extract thumbnail frame: {stderr[-240:] or 'unknown error'}",
+        )
+
+    cache_bust = int(time.time() * 1000)
+    thumb_url = f"/files/{pdir.name}/{rel_path}?v={cache_bust}"
+
+    clips = meta.get("analyzedClips") or []
+    updated = False
+    for clip in clips:
+        if str(clip.get("id") or "") == req.clipId:
+            clip["thumbnailUrl"] = thumb_url
+            clip["thumbnailPath"] = rel_path
+            clip["thumbnailTimestamp"] = seek_seconds
+            updated = True
+            break
+    if updated:
+        meta["analyzedClips"] = clips
+
+    if updated and (
+        (pdir / "captions" / "viral_moments.json").is_file()
+        or (pdir / "captions" / "viral_moments.md").is_file()
+    ):
+        project_title = str(meta.get("title") or pdir.name.replace("-", " ").title())
+        json_path, md_path = write_viral_moments_files(pdir, project_title, clips)
+        meta["viralMomentsJsonPath"] = json_path
+        meta["viralMomentsMdPath"] = md_path
+
+    if updated or cache_dirty:
+        write_meta(pdir, meta)
+
+    log_event(
+        f"Extracted analysis thumbnail for '{project_id}' clip '{req.clipId}' at {seek_seconds:.2f}s -> {rel_path}"
+    )
+    return {
+        "clipId": req.clipId,
+        "thumbnailUrl": thumb_url,
+        "thumbnailPath": rel_path,
+        "thumbnailTimestamp": seek_seconds,
     }
 
 

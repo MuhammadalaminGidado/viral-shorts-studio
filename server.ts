@@ -36,6 +36,12 @@ import {
   formatRequestLogLine,
   prefixLogArgs,
 } from './src/utils/serverLog';
+import {
+  AiTokenCache,
+  buildAiCacheKey,
+  extractInteractionTokens,
+  sha256Short,
+} from './src/utils/aiTokenCache';
 
 const rawConsoleLog = console.log.bind(console);
 const rawConsoleWarn = console.warn.bind(console);
@@ -58,6 +64,11 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const DISK_CHUNK_SECONDS = 300;
 const TRANSCRIPTION_CONCURRENCY = 3;
+
+const aiTokenCache = new AiTokenCache();
+const ANALYZE_CACHE_VERSION = 'analyze-v2';
+const CAPTIONS_CACHE_VERSION = 'captions-v2';
+const TRANSCRIBE_CACHE_VERSION = 'transcribe-v2';
 
 function formatOffsetTag(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
@@ -112,17 +123,19 @@ async function transcribeMediaSegment(params: {
   mimeType: string;
   offsetSeconds: number;
   filename?: string;
+  bypassCache?: boolean;
   onRetry?: (note: string) => void;
-}): Promise<string> {
+}): Promise<{ transcript: string; cached: boolean; tokensSaved: number }> {
   const startSec = Math.max(0, Math.floor(params.offsetSeconds || 0));
   const offsetTag = formatOffsetTag(startSec);
 
-  const systemInstruction = `You are a precise verbatim speech transcriber for long-form video editing.
+  // Static instructions kept identical across segments to maximize implicit prefix caching.
+  const staticTranscriptionInstruction = `You are a precise verbatim speech transcriber for long-form video editing.
 Transcribe all spoken dialogue cleanly into timestamped lines formatted strictly as:
 [MM:SS] Speaker: Spoken dialogue
 
 Rules:
-- Always start timestamps from the provided segment start offset (${offsetTag}). Add elapsed seconds within this segment to ${offsetTag}.
+- Always start timestamps from the provided segment start offset. Add elapsed seconds within this segment to that start offset.
 - Keep each line concise (1-2 sentences or natural pause) so a clip editor can pinpoint exact 15-55s moments.
 - Distinguish speakers cleanly (e.g. Host, Guest, Speaker 1) when multiple voices are present.
 - If a segment contains only silence or non-speech music, return an empty string.
@@ -136,60 +149,108 @@ Rules:
     .filter(Boolean)
     .join('\n');
 
-  const mediaType = params.mimeType.startsWith('video/') ? 'video' : 'audio';
-  const models =
-    mediaType === 'audio'
-      ? ['gemini-3.5-transcribe', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']
-      : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
-
-  const { result: interaction } = await withGeminiModelRetry({
-    models,
-    onRetry: (info) => {
-      const msg =
-        info.failedModel !== info.nextModel
-          ? `High demand on ${info.failedModel} — switching chunk transcription to ${info.nextModel}...`
-          : `High demand on ${info.failedModel} — retrying chunk automatically (attempt ${info.attempt + 1})...`;
-      params.onRetry?.(msg);
-    },
-    run: async (model) => {
-      if (model === 'gemini-3.5-transcribe') {
-        return params.audioAi.interactions.create({
-          model: 'gemini-3.5-transcribe',
-          input: [
-            {
-              type: 'audio',
-              mime_type: params.mimeType,
-              data: params.mediaBase64,
-            },
-            {
-              type: 'text',
-              text: `${systemInstruction}\n\n${promptText}`,
-            },
-          ],
-          store: false,
-        });
-      }
-
-      return params.ai.interactions.create({
-        model,
-        input: [
-          {
-            type: mediaType,
-            mime_type: params.mimeType,
-            data: params.mediaBase64,
-          },
-          {
-            type: 'text',
-            text: promptText,
-          },
-        ],
-        system_instruction: systemInstruction,
-        store: false,
-      });
+  const cacheKey = buildAiCacheKey({
+    namespace: 'transcribe',
+    version: TRANSCRIBE_CACHE_VERSION,
+    payload: {
+      mimeType: params.mimeType,
+      offsetSeconds: startSec,
+      mediaSha256: sha256Short(params.mediaBase64),
     },
   });
 
-  return (interaction.output_text ?? '').trim();
+  const result = await aiTokenCache.getOrCompute<string>({
+    key: cacheKey,
+    namespace: 'transcribe',
+    bypassCache: params.bypassCache,
+    compute: async () => {
+      const mediaType = params.mimeType.startsWith('video/') ? 'video' : 'audio';
+      const models =
+        mediaType === 'audio'
+          ? ['gemini-3.5-transcribe', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+          : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+
+      const { result: interaction } = await withGeminiModelRetry({
+        models,
+        onRetry: (info) => {
+          const msg =
+            info.failedModel !== info.nextModel
+              ? `High demand on ${info.failedModel} — switching chunk transcription to ${info.nextModel}...`
+              : `High demand on ${info.failedModel} — retrying chunk automatically (attempt ${info.attempt + 1})...`;
+          params.onRetry?.(msg);
+        },
+        run: async (model) => {
+          if (model === 'gemini-3.5-transcribe') {
+            return params.audioAi.interactions.create({
+              model: 'gemini-3.5-transcribe',
+              input: [
+                {
+                  type: 'text',
+                  text: staticTranscriptionInstruction,
+                },
+                {
+                  type: 'audio',
+                  mime_type: params.mimeType,
+                  data: params.mediaBase64,
+                },
+                {
+                  type: 'text',
+                  text: promptText,
+                },
+              ],
+              store: false,
+            });
+          }
+
+          return params.ai.interactions.create({
+            model,
+            input: [
+              {
+                type: mediaType,
+                mime_type: params.mimeType,
+                data: params.mediaBase64,
+              },
+              {
+                type: 'text',
+                text: promptText,
+              },
+            ],
+            system_instruction: staticTranscriptionInstruction,
+            store: false,
+          });
+        },
+      });
+
+      const transcript = (interaction.output_text ?? '').trim();
+      const approxAudioTokens = Math.max(
+        50,
+        Math.ceil((params.mediaBase64.length * 0.75) / 160)
+      );
+      const usage = extractInteractionTokens(
+        interaction,
+        `${staticTranscriptionInstruction}\n${promptText}`,
+        transcript
+      );
+      return {
+        value: transcript,
+        inputTokens: Math.max(usage.inputTokens, approxAudioTokens),
+        outputTokens: usage.outputTokens,
+        totalTokens: Math.max(usage.totalTokens, approxAudioTokens + usage.outputTokens),
+      };
+    },
+  });
+
+  if (result.cached) {
+    console.log(
+      `[AI cache HIT] transcribe offset=${offsetTag} saved ~${result.tokensSaved} tokens`
+    );
+  }
+
+  return {
+    transcript: result.value,
+    cached: result.cached,
+    tokensSaved: result.tokensSaved,
+  };
 }
 
 async function startServer() {
@@ -220,17 +281,29 @@ async function startServer() {
     res.json({ ok: true, service: 'viral-shorts-studio' });
   });
 
+  app.get('/api/ai/cache/stats', (_req, res) => {
+    res.json(aiTokenCache.getStats());
+  });
+
+  app.delete('/api/ai/cache', (_req, res) => {
+    const cleared = aiTokenCache.clear();
+    console.log(`[AI cache] Cleared ${cleared} cached entries`);
+    res.json({ ok: true, cleared });
+  });
+
   // 1. Viral Clip Discovery ("Clip Caption Analyst")
   app.post('/api/ai/analyze', async (req, res) => {
     try {
-      const { transcript, youtubeUrl, projectTitle } = req.body as {
+      const { transcript, youtubeUrl, projectTitle, bypassCache } = req.body as {
         transcript?: string;
         youtubeUrl?: string;
         projectTitle?: string;
+        bypassCache?: boolean;
       };
 
       const cleanTranscript = compactTranscriptForAnalysis(transcript ?? '');
       const cleanUrl = (youtubeUrl ?? '').trim();
+      const cleanTitle = (projectTitle ?? '').trim();
 
       if (!cleanTranscript && !cleanUrl) {
         res.status(400).json({
@@ -253,90 +326,125 @@ Strict requirements:
 - tagline: a punchy 1-sentence editorial tagline (10 to 20 words) summarizing why this moment matters and grabs viewers, distinct from both title and hookCaption.`;
 
       const promptParts = [
-        projectTitle ? `Project Title: ${projectTitle}` : '',
+        cleanTitle ? `Project Title: ${cleanTitle}` : '',
         cleanUrl ? `YouTube URL: ${cleanUrl}` : '',
         cleanTranscript ? `Transcript:\n${cleanTranscript}` : 'No raw transcript provided; infer high-retention segment structure from the title and URL.',
       ]
         .filter(Boolean)
         .join('\n\n');
 
-      const { result: interaction } = await withGeminiModelRetry({
-        models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
-        run: (model) =>
-          ai.interactions.create({
-            model,
-            input: promptParts,
-            system_instruction: systemInstruction,
-            store: false,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  clips: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        rank: { type: 'integer' },
-                        title: { type: 'string' },
-                        tagline: { type: 'string' },
-                        range: { type: 'string' },
-                        duration: { type: 'integer' },
-                        viralScore: { type: 'integer' },
-                        hookMechanism: { type: 'string' },
-                        hookCaption: { type: 'string' },
-                        transcriptExcerpt: { type: 'string' },
-                      },
-                      required: [
-                        'rank',
-                        'title',
-                        'tagline',
-                        'range',
-                        'duration',
-                        'viralScore',
-                        'hookMechanism',
-                        'hookCaption',
-                      ],
-                    },
-                  },
-                },
-                required: ['clips'],
-              },
-            },
-          }),
+      const cacheKey = buildAiCacheKey({
+        namespace: 'analyze',
+        version: ANALYZE_CACHE_VERSION,
+        payload: {
+          transcript: cleanTranscript,
+          youtubeUrl: cleanUrl,
+          projectTitle: cleanTitle,
+        },
       });
 
-      const raw = interaction.output_text?.trim() || '{"clips":[]}';
-      const parsed = JSON.parse(raw) as {
-        clips?: Array<{
-          rank: number;
-          title: string;
-          tagline?: string;
-          range: string;
-          duration: number;
-          viralScore: number;
-          hookMechanism: string;
-          hookCaption: string;
-          transcriptExcerpt?: string;
-        }>;
-      };
+      const cacheResult = await aiTokenCache.getOrCompute({
+        key: cacheKey,
+        namespace: 'analyze',
+        bypassCache: Boolean(bypassCache),
+        compute: async () => {
+          const { result: interaction } = await withGeminiModelRetry({
+            models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+            run: (model) =>
+              ai.interactions.create({
+                model,
+                input: promptParts,
+                system_instruction: systemInstruction,
+                generation_config: { thinking_level: 'medium' },
+                store: false,
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      clips: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            rank: { type: 'integer' },
+                            title: { type: 'string' },
+                            tagline: { type: 'string' },
+                            range: { type: 'string' },
+                            duration: { type: 'integer' },
+                            viralScore: { type: 'integer' },
+                            hookMechanism: { type: 'string' },
+                            hookCaption: { type: 'string' },
+                            transcriptExcerpt: { type: 'string' },
+                          },
+                          required: [
+                            'rank',
+                            'title',
+                            'tagline',
+                            'range',
+                            'duration',
+                            'viralScore',
+                            'hookMechanism',
+                            'hookCaption',
+                          ],
+                        },
+                      },
+                    },
+                    required: ['clips'],
+                  },
+                },
+              }),
+          });
 
-      const clips = (parsed.clips ?? []).slice(0, 10).map((clip, idx) => ({
-        id: `clip-${Date.now()}-${idx + 1}`,
-        rank: clip.rank || idx + 1,
-        title: clip.title,
-        tagline: (clip.tagline ?? '').trim() || clip.hookCaption,
-        range: clip.range,
-        duration: Math.max(15, Math.min(55, Math.round(clip.duration || 30))),
-        viralScore: Math.max(0, Math.min(100, Math.round(clip.viralScore || 80))),
-        hookMechanism: clip.hookMechanism,
-        hookCaption: clip.hookCaption,
-        transcriptExcerpt: clip.transcriptExcerpt ?? '',
-      }));
+          const raw = interaction.output_text?.trim() || '{"clips":[]}';
+          const parsed = JSON.parse(raw) as {
+            clips?: Array<{
+              rank: number;
+              title: string;
+              tagline?: string;
+              range: string;
+              duration: number;
+              viralScore: number;
+              hookMechanism: string;
+              hookCaption: string;
+              transcriptExcerpt?: string;
+            }>;
+          };
 
-      res.json({ clips });
+          const clips = (parsed.clips ?? []).slice(0, 10).map((clip, idx) => ({
+            id: `clip-${Date.now()}-${idx + 1}`,
+            rank: clip.rank || idx + 1,
+            title: clip.title,
+            tagline: (clip.tagline ?? '').trim() || clip.hookCaption,
+            range: clip.range,
+            duration: Math.max(15, Math.min(55, Math.round(clip.duration || 30))),
+            viralScore: Math.max(0, Math.min(100, Math.round(clip.viralScore || 80))),
+            hookMechanism: clip.hookMechanism,
+            hookCaption: clip.hookCaption,
+            transcriptExcerpt: clip.transcriptExcerpt ?? '',
+          }));
+
+          const usage = extractInteractionTokens(
+            interaction,
+            `${systemInstruction}\n${promptParts}`,
+            raw
+          );
+          return { value: clips, ...usage };
+        },
+      });
+
+      if (cacheResult.cached) {
+        console.log(
+          `[AI cache HIT] analyze saved ~${cacheResult.tokensSaved} tokens`
+        );
+      }
+
+      res.json({
+        clips: cacheResult.value,
+        cached: cacheResult.cached,
+        tokensSaved: cacheResult.tokensSaved,
+      });
     } catch (error) {
       const parsedErr = parseGeminiErrorInfo(error);
       const status =
@@ -349,11 +457,12 @@ Strict requirements:
   // 2. Synced SRT & YouTube Shorts Metadata Generation
   app.post('/api/ai/captions', async (req, res) => {
     try {
-      const { clipRange, clipTitle, hookCaption, transcriptContext } = req.body as {
+      const { clipRange, clipTitle, hookCaption, transcriptContext, bypassCache } = req.body as {
         clipRange?: string;
         clipTitle?: string;
         hookCaption?: string;
         transcriptContext?: string;
+        bypassCache?: boolean;
       };
 
       if (!clipRange || !transcriptContext?.trim()) {
@@ -380,62 +489,102 @@ Generate:
         25,
         3000
       );
+      const cleanRange = clipRange.trim();
+      const cleanTitle = (clipTitle ?? '').trim();
+      const cleanHook = (hookCaption ?? '').trim();
 
       const inputPrompt = [
-        `Clip Range: ${clipRange}`,
-        clipTitle ? `Clip Topic: ${clipTitle}` : '',
-        hookCaption ? `Opening Still Hook: ${hookCaption}` : '',
+        `Clip Range: ${cleanRange}`,
+        cleanTitle ? `Clip Topic: ${cleanTitle}` : '',
+        cleanHook ? `Opening Still Hook: ${cleanHook}` : '',
         `Transcript Excerpt / Context:\n${compactContext}`,
       ]
         .filter(Boolean)
         .join('\n\n');
 
-      const { result: interaction } = await withGeminiModelRetry({
-        models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
-        run: (model) =>
-          ai.interactions.create({
-            model,
-            input: inputPrompt,
-            system_instruction: systemInstruction,
-            store: false,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  srtContent: { type: 'string' },
-                  title: { type: 'string' },
-                  description: { type: 'string' },
-                  hashtags: {
-                    type: 'array',
-                    items: { type: 'string' },
-                  },
-                },
-                required: ['srtContent', 'title', 'description', 'hashtags'],
-              },
-            },
-          }),
+      const cacheKey = buildAiCacheKey({
+        namespace: 'captions',
+        version: CAPTIONS_CACHE_VERSION,
+        payload: {
+          clipRange: cleanRange,
+          clipTitle: cleanTitle,
+          hookCaption: cleanHook,
+          transcriptContext: compactContext,
+        },
       });
 
-      const raw = interaction.output_text?.trim() || '{}';
-      const parsed = JSON.parse(raw) as {
-        srtContent?: string;
-        title?: string;
-        description?: string;
-        hashtags?: string[];
-      };
+      const cacheResult = await aiTokenCache.getOrCompute({
+        key: cacheKey,
+        namespace: 'captions',
+        bypassCache: Boolean(bypassCache),
+        compute: async () => {
+          const { result: interaction } = await withGeminiModelRetry({
+            models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+            run: (model) =>
+              ai.interactions.create({
+                model,
+                input: inputPrompt,
+                system_instruction: systemInstruction,
+                generation_config: { thinking_level: 'low' },
+                store: false,
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      srtContent: { type: 'string' },
+                      title: { type: 'string' },
+                      description: { type: 'string' },
+                      hashtags: {
+                        type: 'array',
+                        items: { type: 'string' },
+                      },
+                    },
+                    required: ['srtContent', 'title', 'description', 'hashtags'],
+                  },
+                },
+              }),
+          });
 
-      const hashtags = Array.isArray(parsed.hashtags) ? parsed.hashtags : ['#Shorts'];
-      if (!hashtags.some((h) => h.toLowerCase() === '#shorts')) {
-        hashtags.unshift('#Shorts');
+          const raw = interaction.output_text?.trim() || '{}';
+          const parsed = JSON.parse(raw) as {
+            srtContent?: string;
+            title?: string;
+            description?: string;
+            hashtags?: string[];
+          };
+
+          const hashtags = Array.isArray(parsed.hashtags) ? parsed.hashtags : ['#Shorts'];
+          if (!hashtags.some((h) => h.toLowerCase() === '#shorts')) {
+            hashtags.unshift('#Shorts');
+          }
+
+          const bundle = {
+            srtContent: parsed.srtContent ?? '',
+            title: (parsed.title ?? clipTitle ?? 'Untitled Short').slice(0, 59),
+            description: parsed.description ?? '',
+            hashtags: hashtags.slice(0, 8),
+          };
+          const usage = extractInteractionTokens(
+            interaction,
+            `${systemInstruction}\n${inputPrompt}`,
+            raw
+          );
+          return { value: bundle, ...usage };
+        },
+      });
+
+      if (cacheResult.cached) {
+        console.log(
+          `[AI cache HIT] captions range=${cleanRange} saved ~${cacheResult.tokensSaved} tokens`
+        );
       }
 
       res.json({
-        srtContent: parsed.srtContent ?? '',
-        title: (parsed.title ?? clipTitle ?? 'Untitled Short').slice(0, 59),
-        description: parsed.description ?? '',
-        hashtags: hashtags.slice(0, 8),
+        ...cacheResult.value,
+        cached: cacheResult.cached,
+        tokensSaved: cacheResult.tokensSaved,
       });
     } catch (error) {
       const parsedErr = parseGeminiErrorInfo(error);
@@ -449,11 +598,12 @@ Generate:
   // 3. Local Video / Audio Transcription
   app.post('/api/ai/transcribe', async (req, res) => {
     try {
-      const { mediaBase64, mimeType, offsetSeconds, filename } = req.body as {
+      const { mediaBase64, mimeType, offsetSeconds, filename, bypassCache } = req.body as {
         mediaBase64?: string;
         mimeType?: string;
         offsetSeconds?: number;
         filename?: string;
+        bypassCache?: boolean;
       };
 
       const cleanBase64 = (mediaBase64 ?? '').trim();
@@ -476,16 +626,17 @@ Generate:
       const startSec = Math.max(0, Math.floor(Number(offsetSeconds) || 0));
       const ai = getAiClient();
       const audioAi = getAudioAiClient();
-      const transcript = await transcribeMediaSegment({
+      const result = await transcribeMediaSegment({
         ai,
         audioAi,
         mediaBase64: cleanBase64,
         mimeType: cleanMime,
         offsetSeconds: startSec,
         filename,
+        bypassCache: Boolean(bypassCache),
       });
 
-      res.json({ transcript });
+      res.json(result);
     } catch (error) {
       const parsedErr = parseGeminiErrorInfo(error);
       const status =
@@ -789,13 +940,14 @@ Generate:
           const chunkPath = path.join(tmpDir, chunkFiles[i]);
           const mediaBase64 = fs.readFileSync(chunkPath).toString('base64');
 
-          const segmentText = await transcribeMediaSegment({
+          const { transcript: segmentText } = await transcribeMediaSegment({
             ai,
             audioAi,
             mediaBase64,
             mimeType: chunkMimeType,
             offsetSeconds: startSeconds,
             filename,
+            bypassCache: Boolean(fresh),
             onRetry: (note) => {
               if (clientClosed) return;
               sendEvent('progress', {

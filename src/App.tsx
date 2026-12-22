@@ -17,6 +17,7 @@ import {
   useDeleteAsset,
   useDownloadVideo,
   useGenerateCaptions,
+  useGenerateClipThumbnail,
   useProject,
   useProjectAssets,
   useProjects,
@@ -78,6 +79,8 @@ function StudioWorkspace() {
   const [localAnalysisProgress, setLocalAnalysisProgress] = useState<ProgressUpdate | null>(null);
   const [localUploadProgress, setLocalUploadProgress] = useState<ProgressUpdate | null>(null);
   const [assetUploadProgress, setAssetUploadProgress] = useState<ProgressUpdate | null>(null);
+  const [lastAnalysisCacheSaved, setLastAnalysisCacheSaved] = useState<number | null>(null);
+  const [lastCaptionsCacheSaved, setLastCaptionsCacheSaved] = useState<number | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -136,6 +139,7 @@ function StudioWorkspace() {
     runnerConfig
   );
   const generateCaptionsMutation = useGenerateCaptions();
+  const generateClipThumbnailMutation = useGenerateClipThumbnail(selectedProjectId, runnerConfig);
   const renderMutation = useRenderShort(selectedProjectId, runnerConfig);
   const jobQuery = useRenderJob(selectedProjectId, activeJobId, runnerConfig);
 
@@ -188,7 +192,8 @@ function StudioWorkspace() {
 
   const handleGenerateAndOpenStudio = async (
     clip: ViralClip,
-    openStudioAfter: boolean
+    openStudioAfter: boolean,
+    bypassCache?: boolean
   ) => {
     if (!activeProject) return;
     const slicedTranscript = activeProject.transcript
@@ -202,7 +207,11 @@ function StudioWorkspace() {
       clipTitle: clip.title,
       hookCaption: clip.hookCaption,
       transcriptContext,
+      bypassCache,
     });
+    setLastCaptionsCacheSaved(
+      generated.cached && generated.tokensSaved ? generated.tokensSaved : null
+    );
 
     const bundle: ClipCaptionBundle = {
       clipId: clip.id,
@@ -644,11 +653,33 @@ function StudioWorkspace() {
                       : null
                   }
                   isSavingCaptions={saveCaptionsMutation.isPending}
-                  onRunAnalysis={(payload) => analyzeMutation.mutate(payload)}
+                  lastAnalysisCacheSaved={lastAnalysisCacheSaved}
+                  lastCaptionsCacheSaved={lastCaptionsCacheSaved}
+                  onClearAiCache={async () => {
+                    const result = await studioApi.clearAiCache();
+                    setLastAnalysisCacheSaved(null);
+                    setLastCaptionsCacheSaved(null);
+                    return result;
+                  }}
+                  onRunAnalysis={(payload) => {
+                    void analyzeMutation
+                      .mutateAsync(payload)
+                      .then((result) => {
+                        setLastAnalysisCacheSaved(
+                          result.cached && result.tokensSaved ? result.tokensSaved : null
+                        );
+                      })
+                      .catch(() => {
+                        setLastAnalysisCacheSaved(null);
+                      });
+                  }}
                   onSaveSourceDiskPath={handleSaveSourceDiskPath}
                   onAnalyzeLocalVideo={handleAnalyzeLocalVideo}
                   onGenerateAndOpenStudio={handleGenerateAndOpenStudio}
                   onSaveCaptions={(bundle) => saveCaptionsMutation.mutate(bundle)}
+                  onGenerateClipThumbnail={(req) =>
+                    generateClipThumbnailMutation.mutateAsync(req)
+                  }
                   onOpenInStudio={handleOpenBundleInStudio}
                 />
               ) : null}

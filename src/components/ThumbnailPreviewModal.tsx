@@ -32,6 +32,7 @@ export interface ThumbnailPreviewModalProps {
   pathLabel?: string;
   durationLabel?: string;
   hookText?: string;
+  tagline?: string;
   hookPosition?: 'top' | 'bottom';
   hookStyle?: ResolvedTextStyle;
   channelLogoUrl?: string;
@@ -51,6 +52,7 @@ export function ThumbnailPreviewModal({
   pathLabel,
   durationLabel,
   hookText,
+  tagline,
   hookPosition = 'top',
   hookStyle,
   channelLogoUrl,
@@ -58,14 +60,16 @@ export function ThumbnailPreviewModal({
   actions,
 }: ThumbnailPreviewModalProps) {
   const [aspect, setAspect] = useState<ThumbnailAspect>(initialAspect);
-  const [showShortsOverlay, setShowShortsOverlay] = useState(initialAspect === '9:16');
+  const [showShortsOverlay, setShowShortsOverlay] = useState(
+    initialAspect === '9:16' || Boolean(tagline)
+  );
 
   useEffect(() => {
     if (isOpen) {
       setAspect(initialAspect);
-      setShowShortsOverlay(initialAspect === '9:16');
+      setShowShortsOverlay(initialAspect === '9:16' || Boolean(tagline));
     }
-  }, [isOpen, initialAspect]);
+  }, [isOpen, initialAspect, tagline]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -216,7 +220,7 @@ export function ThumbnailPreviewModal({
             ) : null}
 
             {/* Optional Hook Caption positioned in Top or Bottom BG band (never over center content) */}
-            {isVertical && hookText ? (() => {
+            {hookText ? (() => {
               const zone = hookStyle
                 ? getVerticalZoneFromAss(hookStyle.alignment) === 'bottom'
                   ? 'bottom'
@@ -232,11 +236,25 @@ export function ThumbnailPreviewModal({
               const renderedText = hookStyle
                 ? applyTextCase(hookText, hookStyle.textCase)
                 : hookText;
+              const verticalOffsetClass = isVertical
+                ? zone === 'bottom'
+                  ? 'bottom-24'
+                  : 'top-11'
+                : zone === 'bottom'
+                  ? 'bottom-16'
+                  : 'top-4';
+              const fontSizePx = hookStyle
+                ? Math.max(
+                    isVertical ? 14 : 16,
+                    Math.round(hookStyle.fontSize * (isVertical ? 300 / 1080 : 420 / 1080))
+                  )
+                : isVertical
+                  ? 14
+                  : 18;
               return (
                 <div
-                  className={`pointer-events-none absolute inset-x-4 flex ${justifyClass} ${
-                    zone === 'bottom' ? 'bottom-24' : 'top-11'
-                  }`}
+                  data-testid="thumbnail-modal-hook"
+                  className={`pointer-events-none absolute inset-x-4 flex ${justifyClass} ${verticalOffsetClass}`}
                 >
                   <div
                     className="max-w-full rounded px-3 py-1.5 break-words shadow-lg"
@@ -244,7 +262,7 @@ export function ThumbnailPreviewModal({
                       hookStyle
                         ? {
                             fontFamily: hookStyle.cssFontFamily,
-                            fontSize: `${Math.max(14, Math.round(hookStyle.fontSize * (300 / 1080)))}px`,
+                            fontSize: `${fontSizePx}px`,
                             fontWeight:
                               hookStyle.fontWeight === 'black'
                                 ? 900
@@ -265,12 +283,12 @@ export function ThumbnailPreviewModal({
                                 : 'none',
                           }
                         : {
-                            backgroundColor: 'rgba(0,0,0,0.7)',
+                            backgroundColor: 'rgba(0,0,0,0.72)',
                             color: '#FFFFFF',
                             textAlign: align,
                             fontWeight: 800,
                             textTransform: 'uppercase',
-                            fontSize: '14px',
+                            fontSize: `${fontSizePx}px`,
                           }
                     }
                   >
@@ -321,6 +339,14 @@ export function ThumbnailPreviewModal({
                   <p className="mt-1 text-xs font-medium text-white/95 line-clamp-2 drop-shadow">
                     {title}
                   </p>
+                  {tagline ? (
+                    <p
+                      data-testid="thumbnail-modal-tagline"
+                      className="mt-0.5 text-[11px] leading-snug text-amber-200/95 line-clamp-2 drop-shadow"
+                    >
+                      {tagline}
+                    </p>
+                  ) : null}
                 </div>
               </>
             ) : null}
@@ -331,6 +357,14 @@ export function ThumbnailPreviewModal({
                 <p className="text-sm font-semibold text-white drop-shadow truncate">
                   {title}
                 </p>
+                {tagline ? (
+                  <p
+                    data-testid="thumbnail-modal-tagline"
+                    className="mt-0.5 text-xs text-amber-200/95 drop-shadow line-clamp-2"
+                  >
+                    {tagline}
+                  </p>
+                ) : null}
                 {metadata.length > 0 ? (
                   <p className="mt-0.5 text-[11px] text-zinc-200/90 font-mono tabular-nums truncate">
                     {metadata.join(' · ')}
