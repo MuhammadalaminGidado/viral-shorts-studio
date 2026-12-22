@@ -153,6 +153,10 @@ export interface RenderConfig {
   bgColor: string;
   bgImageAssetId?: string;
   bgImagePath?: string;
+  /** Video width scale percentage inside the 9:16 frame (50-200, default 100) */
+  videoScale?: number;
+  /** Vertical offset percentage inside the 9:16 frame (-35 to +35, default 0) */
+  videoOffsetY?: number;
   font: string;
   fontSize: number;
   captionMarginTop: number;

@@ -139,8 +139,18 @@ test('validateBuildShortPayload and buildCliPreviewCommand handle text styling a
   const permanentCli = buildCliPreviewCommand('ep-42', {
     ...validConfig,
     permanentHookCaption: true,
+    videoScale: 80,
+    videoOffsetY: -10,
   });
   assert.match(permanentCli, /--permanent-hook-caption/);
+  assert.match(permanentCli, /--video-scale 80/);
+  assert.match(permanentCli, /--video-offset-y -10/);
+
+  const badScaleErrors = validateBuildShortPayload({
+    ...validConfig,
+    videoScale: 250,
+  });
+  assert.equal(badScaleErrors.length, 1);
 });
 
 test('nextVersionedFilename appends (1) and increments strictly without overwriting old videos', () => {

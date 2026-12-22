@@ -387,6 +387,8 @@ def default_render_config(source: dict[str, Any] | None) -> dict[str, Any]:
         "hookAt": "00:05",
         "bgMode": "blur",
         "bgColor": "#0B0F19",
+        "videoScale": 100,
+        "videoOffsetY": 0,
         "font": "Helvetica Neue",
         "fontSize": 64,
         "captionMarginTop": 120,
@@ -805,6 +807,8 @@ class RenderConfigReq(BaseModel):
     bgColor: str = "#0B0F19"
     bgImageAssetId: str | None = None
     bgImagePath: str | None = None
+    videoScale: float = 100.0
+    videoOffsetY: float = 0.0
     font: str = "Helvetica Neue"
     fontSize: int = 64
     captionMarginTop: int = 120
@@ -1830,6 +1834,10 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
         req.bgMode,
         "--bg-color",
         req.bgColor,
+        "--video-scale",
+        str(req.videoScale),
+        "--video-offset-y",
+        str(req.videoOffsetY),
         "--font",
         req.font,
         "--font-size",

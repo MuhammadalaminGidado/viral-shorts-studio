@@ -266,6 +266,8 @@ def build_short(
     bg_mode: str = "blur",
     bg_image: Path | None = None,
     bg_color: str = "#0B0F19",
+    video_scale: float = 100.0,
+    video_offset_y: float = 0.0,
     font_name: str = "Helvetica Neue",
     font_size: int = 18,
     caption_margin_top: int = 120,
@@ -350,11 +352,17 @@ def build_short(
     hook_frames = int(HOOK_DURATION * 30)
     effective_bg = "image" if bg_image else bg_mode
 
+    clamped_scale = max(50.0, min(200.0, float(video_scale)))
+    clamped_offset_y = max(-35.0, min(35.0, float(video_offset_y)))
+    fg_w = max(2, (round(out_w * (clamped_scale / 100.0)) // 2) * 2)
+    offset_y_px = round(out_h * (clamped_offset_y / 100.0))
+    fg_overlay_coords = f"(W-w)/2:(H-h)/2+({offset_y_px})"
+
     log_line(
         f"Building Short ({quality.upper()} {out_w}x{out_h}):\n"
         f"  Project:     {project or 'standalone'}\n"
         f"  Source:      {video_path.name} ({start_sec:.2f}s -> {end_sec:.2f}s)\n"
-        f"  Layout:      framed 16:9 over '{effective_bg}' background\n"
+        f"  Layout:      framed video ({clamped_scale:.0f}% scale, {clamped_offset_y:+.0f}% Y) over '{effective_bg}' background\n"
         f"  Captions:    hook={'on' if show_hook_caption else 'off'}{' (permanent)' if show_hook_caption and permanent_hook_caption else ''}, subtitles={'on' if show_subtitles else 'off'}, align={caption_alignment} ({font_name}, size {round(font_size * scale_factor)}, bg={caption_bg_style})\n"
         f"  Hook Intro:  {hook_image.name if hook_image else f'still frame @ {still_ts:.2f}s'} (pos={hook_position}, no AI voiceover)\n"
         f"  Output:      {final_output}"
@@ -383,8 +391,8 @@ def build_short(
         if hook_image:
             hook_input_args = ["-loop", "1", "-t", f"{HOOK_DURATION:.2f}", "-i", str(hook_image)]
             hook_raw_filter = (
-                f"[0:v]fps=30,scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
-                f"eq=brightness=-0.04:contrast=1.06,trim=duration={HOOK_DURATION:.2f},setpts=PTS-STARTPTS[raw_hook]"
+                f"[0:v]fps=30,eq=brightness=-0.04:contrast=1.06,"
+                f"trim=duration={HOOK_DURATION:.2f},setpts=PTS-STARTPTS[raw_hook]"
             )
         else:
             hook_input_args = ["-ss", f"{still_ts:.3f}", "-t", "0.5", "-i", str(video_path)]
@@ -404,38 +412,43 @@ def build_short(
 
         filters: list[str] = [
             hook_raw_filter,
-            f"[1:v]fps=30,scale={out_w}:-2:flags=lanczos,setpts=PTS-STARTPTS[fg_main_pre]",
-            f"[raw_hook]scale={out_w}:-2:flags=lanczos,setpts=PTS-STARTPTS[fg_hook_pre]",
+            f"[1:v]fps=30,scale={fg_w}:-2:flags=lanczos,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[fg_main_pre]",
+            f"[raw_hook]scale={fg_w}:-2:flags=lanczos,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[fg_hook_pre]",
         ]
 
         total_dur = HOOK_DURATION + clip_duration
         if effective_bg == "image" and bg_image:
-            inputs.extend(["-loop", "1", "-t", f"{total_dur:.2f}", "-i", str(bg_image)])
+            inputs.extend(["-loop", "1", "-t", f"{total_dur + 1.0:.2f}", "-i", str(bg_image)])
             bg_idx = next_idx
             next_idx += 1
             filters.extend([
                 f"[{bg_idx}:v]fps=30,scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={out_w}:{out_h},eq=brightness=-0.15:contrast=1.05[bg_base]",
-                "[fg_hook_pre][fg_main_pre]concat=n=2:v=1:a=0[fg_cat]",
-                "[bg_base][fg_cat]overlay=(W-w)/2:(H-h)/2:shortest=1[v_base]",
+                f"crop={out_w}:{out_h},setsar=1,format=yuv420p,eq=brightness=-0.12:contrast=1.04,split=2[h_bg_src][m_bg_src]",
+                f"[h_bg_src]trim=duration={HOOK_DURATION:.2f},setpts=PTS-STARTPTS[h_bg]",
+                f"[m_bg_src]trim=duration={clip_duration + 0.5:.2f},setpts=PTS-STARTPTS[m_bg]",
+                f"[h_bg][fg_hook_pre]overlay={fg_overlay_coords}:shortest=1,setsar=1,format=yuv420p[v_hook]",
+                f"[m_bg][fg_main_pre]overlay={fg_overlay_coords}:shortest=1,setsar=1,format=yuv420p[v_main]",
+                "[v_hook][v_main]concat=n=2:v=1:a=0[v_base]",
             ])
         elif effective_bg == "solid":
             hex_color = bg_color if bg_color.startswith("#") else f"#{bg_color}"
             filters.extend([
-                f"color=c={hex_color}:s={out_w}x{out_h}:r=30:d={total_dur:.2f}[bg_base]",
-                "[fg_hook_pre][fg_main_pre]concat=n=2:v=1:a=0[fg_cat]",
-                "[bg_base][fg_cat]overlay=(W-w)/2:(H-h)/2:shortest=1[v_base]",
+                f"color=c={hex_color}:s={out_w}x{out_h}:r=30:d={HOOK_DURATION:.2f},setsar=1,format=yuv420p[h_bg]",
+                f"color=c={hex_color}:s={out_w}x{out_h}:r=30:d={clip_duration + 0.5:.2f},setsar=1,format=yuv420p[m_bg]",
+                f"[h_bg][fg_hook_pre]overlay={fg_overlay_coords}:shortest=1,setsar=1,format=yuv420p[v_hook]",
+                f"[m_bg][fg_main_pre]overlay={fg_overlay_coords}:shortest=1,setsar=1,format=yuv420p[v_main]",
+                "[v_hook][v_main]concat=n=2:v=1:a=0[v_base]",
             ])
         else:
             filters.extend([
                 "[fg_hook_pre]split=2[h_fg][h_bg_src]",
                 f"[h_bg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={out_w}:{out_h},boxblur=24:4,eq=brightness=-0.18:saturation=1.15[h_bg]",
-                "[h_bg][h_fg]overlay=(W-w)/2:(H-h)/2[v_hook]",
+                f"crop={out_w}:{out_h},boxblur=24:4,eq=brightness=-0.18:saturation=1.15,setsar=1,format=yuv420p[h_bg]",
+                f"[h_bg][h_fg]overlay={fg_overlay_coords}:shortest=1,setsar=1,format=yuv420p[v_hook]",
                 "[fg_main_pre]split=2[m_fg][m_bg_src]",
                 f"[m_bg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={out_w}:{out_h},boxblur=24:4,eq=brightness=-0.18:saturation=1.15[m_bg]",
-                "[m_bg][m_fg]overlay=(W-w)/2:(H-h)/2[v_main]",
+                f"crop={out_w}:{out_h},boxblur=24:4,eq=brightness=-0.18:saturation=1.15,setsar=1,format=yuv420p[m_bg]",
+                f"[m_bg][m_fg]overlay={fg_overlay_coords}:shortest=1,setsar=1,format=yuv420p[v_main]",
                 "[v_hook][v_main]concat=n=2:v=1:a=0[v_base]",
             ])
 
@@ -722,6 +735,8 @@ def main() -> None:
     parser.add_argument("--bg-mode", choices=["blur", "solid", "image"], default="blur")
     parser.add_argument("--bg-image", type=Path, default=None)
     parser.add_argument("--bg-color", type=str, default="#0B0F19")
+    parser.add_argument("--video-scale", type=float, default=100.0, help="Video width scale percentage inside 9:16 frame (50-200)")
+    parser.add_argument("--video-offset-y", type=float, default=0.0, help="Vertical offset percentage inside 9:16 frame (-35 to +35)")
     parser.add_argument("--font", type=str, default="Helvetica Neue")
     parser.add_argument("--font-size", type=int, default=18)
     parser.add_argument("--caption-margin-top", type=int, default=120)
@@ -784,6 +799,8 @@ def main() -> None:
             bg_mode=args.bg_mode,
             bg_image=args.bg_image.expanduser().resolve() if args.bg_image else None,
             bg_color=args.bg_color,
+            video_scale=args.video_scale,
+            video_offset_y=args.video_offset_y,
             font_name=args.font,
             font_size=args.font_size,
             caption_margin_top=args.caption_margin_top,

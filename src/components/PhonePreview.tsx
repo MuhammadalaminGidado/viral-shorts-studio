@@ -215,6 +215,15 @@ export function PhonePreview({
       : sourceThumbnailUrl);
   const thumbnailSrc = introSrc;
 
+  const videoScale = Math.min(200, Math.max(50, config.videoScale ?? 100));
+  const videoOffsetY = Math.min(35, Math.max(-35, config.videoOffsetY ?? 0));
+  const framedVideoStyle: CSSProperties = {
+    left: '50%',
+    top: `${50 + videoOffsetY}%`,
+    width: `${videoScale}%`,
+    transform: 'translate(-50%, -50%)',
+  };
+
   const rawCaptionText =
     activeCue?.text || cues[0]?.text || 'Subtitle Position Preview';
   const renderedCaptionText = applyTextCase(rawCaptionText, subtitleStyle.textCase);
@@ -407,16 +416,28 @@ export function PhonePreview({
             ) : null}
           </div>
         ) : activePhase === 'intro' ? (
-          /* Phase 1: 0.0s - 3.0s Still-Image Intro */
-          <div className="absolute inset-0">
-            <MediaFallbackImage
-              src={introSrc}
-              alt="3.0s Still Intro Frame"
-              isLoading={isThumbnailLoading}
-              loadingLabel={thumbnailLoadingLabel}
-              className="h-full w-full object-cover brightness-75"
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/30 to-black/70" />
+          /* Phase 1: 0.0s - 3.0s Still-Image Intro framed over the chosen 9:16 background */
+          <>
+            <div
+              data-testid="preview-video-frame"
+              data-scale={videoScale}
+              data-offset-y={videoOffsetY}
+              className="absolute z-10"
+              style={framedVideoStyle}
+            >
+              <div className="relative aspect-video w-full overflow-hidden border border-white/15 bg-black shadow-lg">
+                <MediaFallbackImage
+                  src={introSrc}
+                  alt="3.0s Still Intro Frame"
+                  isLoading={isThumbnailLoading}
+                  loadingLabel={thumbnailLoadingLabel}
+                  className="h-full w-full object-cover brightness-90"
+                />
+                <span className="absolute bottom-1 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300 tabular-nums">
+                  Intro · {videoScale}%
+                </span>
+              </div>
+            </div>
             {showHookCaption && config.hookText?.trim() ? (
               <div
                 data-testid="preview-intro-hook"
@@ -445,7 +466,7 @@ export function PhonePreview({
                 </p>
               </div>
             )}
-          </div>
+          </>
         ) : (
           <>
             {/* Permanent Opening Caption (stays visible during 3s+ clip when enabled) */}
@@ -479,16 +500,22 @@ export function PhonePreview({
               </div>
             ) : null}
 
-            {/* Centered 16:9 Widescreen Frame */}
-            <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 z-10 px-0.5">
-              <div className="relative aspect-video w-full overflow-hidden border-y border-white/15 bg-black">
+            {/* Resizable 16:9 Video Frame over chosen 9:16 background */}
+            <div
+              data-testid="preview-video-frame"
+              data-scale={videoScale}
+              data-offset-y={videoOffsetY}
+              className="absolute z-10"
+              style={framedVideoStyle}
+            >
+              <div className="relative aspect-video w-full overflow-hidden border border-white/15 bg-black shadow-lg">
                 <MediaFallbackImage
                   src={effectiveSourceThumb}
                   alt="Centered 16:9 source frame"
                   className="h-full w-full object-cover"
                 />
-                <span className="absolute bottom-1 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
-                  16:9 · {config.range}
+                <span className="absolute bottom-1 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300 tabular-nums">
+                  {videoScale}% · {config.range}
                 </span>
               </div>
             </div>

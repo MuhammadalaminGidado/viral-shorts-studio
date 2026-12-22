@@ -239,6 +239,9 @@ export function validateBuildShortPayload(config: RenderConfig): string[] {
   if (config.bgMode === 'image' && !config.bgImagePath) {
     errors.push('Select a background image from the Asset Library.');
   }
+  if (config.videoScale !== undefined && (config.videoScale < 50 || config.videoScale > 200)) {
+    errors.push('Video scale must be between 50% and 200%.');
+  }
   if (config.bgMode === 'solid' && !/^#[0-9A-Fa-f]{6}$/.test(config.bgColor)) {
     errors.push('Solid background color must be a valid 6-digit hex code.');
   }
@@ -292,6 +295,14 @@ export function buildCliPreviewCommand(projectSlug: string, config: RenderConfig
     args.push(`--bg-color "${config.bgColor}"`);
   } else if (config.bgMode === 'image' && config.bgImagePath) {
     args.push(`--bg-image "${config.bgImagePath}"`);
+  }
+  const videoScale = config.videoScale ?? 100;
+  const videoOffsetY = config.videoOffsetY ?? 0;
+  if (videoScale !== 100) {
+    args.push(`--video-scale ${videoScale}`);
+  }
+  if (videoOffsetY !== 0) {
+    args.push(`--video-offset-y ${videoOffsetY}`);
   }
 
   args.push(`--font "${config.font}"`);

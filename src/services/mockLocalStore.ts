@@ -187,6 +187,8 @@ export const mockLocalStore = {
         showHookCaption: true,
         permanentHookCaption: false,
         showSubtitles: true,
+        videoScale: 100,
+        videoOffsetY: 0,
         srtContent: '',
         logoAssetId: readSharedAssets()[0]?.id,
         logoPath: readSharedAssets()[0]?.relativePath,
@@ -500,7 +502,7 @@ export const mockLocalStore = {
       const current = memoryJobs[jobId];
       if (!current) return;
       current.progress = 48;
-      current.stage = `Compositing 16:9 frame over ${config.bgMode} 9:16 canvas (${config.quality})`;
+      current.stage = `Compositing video (${config.videoScale ?? 100}% scale) over ${config.bgMode} 9:16 background (${config.quality})`;
       current.logs.push(
         config.showSubtitles === false
           ? `[${new Date().toLocaleTimeString()}] Subtitles turned off — skipping dialogue subtitle burn-in`

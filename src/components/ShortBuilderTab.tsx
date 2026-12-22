@@ -592,6 +592,115 @@ export function ShortBuilderTab({
               </select>
             </div>
           ) : null}
+
+          <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium text-zinc-200">
+                  Video Size & Position in Frame
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  Applies to both the 0–3s intro and the full video over your 9:16 background.
+                </div>
+              </div>
+              {(config.videoScale ?? 100) !== 100 || (config.videoOffsetY ?? 0) !== 0 ? (
+                <button
+                  type="button"
+                  data-testid="video-frame-reset-btn"
+                  onClick={() => update({ videoScale: 100, videoOffsetY: 0 })}
+                  className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800"
+                >
+                  Reset Frame
+                </button>
+              ) : null}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="studio-video-scale"
+                    className="text-[11px] font-medium text-zinc-300"
+                  >
+                    Video Scale
+                  </label>
+                  <span
+                    data-testid="video-scale-value"
+                    className="font-mono text-[11px] text-amber-400 tabular-nums"
+                  >
+                    {config.videoScale ?? 100}%
+                  </span>
+                </div>
+                <input
+                  id="studio-video-scale"
+                  data-testid="video-scale-slider"
+                  type="range"
+                  min={50}
+                  max={200}
+                  step={5}
+                  value={config.videoScale ?? 100}
+                  onChange={(e) =>
+                    update({ videoScale: Number.parseInt(e.target.value, 10) })
+                  }
+                  className="w-full accent-amber-500"
+                />
+                <div className="flex items-center gap-1">
+                  {[75, 100, 125, 150].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      data-testid={`video-scale-preset-${preset}`}
+                      onClick={() => update({ videoScale: preset })}
+                      className={`rounded border px-2 py-0.5 font-mono text-[10px] tabular-nums transition-colors ${
+                        (config.videoScale ?? 100) === preset
+                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {preset}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="studio-video-offset-y"
+                    className="text-[11px] font-medium text-zinc-300"
+                  >
+                    Vertical Position
+                  </label>
+                  <span
+                    data-testid="video-offset-y-value"
+                    className="font-mono text-[11px] text-zinc-300 tabular-nums"
+                  >
+                    {(config.videoOffsetY ?? 0) > 0
+                      ? `+${config.videoOffsetY ?? 0}%`
+                      : `${config.videoOffsetY ?? 0}%`}
+                  </span>
+                </div>
+                <input
+                  id="studio-video-offset-y"
+                  data-testid="video-offset-y-slider"
+                  type="range"
+                  min={-35}
+                  max={35}
+                  step={1}
+                  value={config.videoOffsetY ?? 0}
+                  onChange={(e) =>
+                    update({ videoOffsetY: Number.parseInt(e.target.value, 10) })
+                  }
+                  className="w-full accent-amber-500"
+                />
+                <div className="flex justify-between font-mono text-[10px] text-zinc-500">
+                  <span>Higher</span>
+                  <span>Center</span>
+                  <span>Lower</span>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
 
         <hr className="border-zinc-800" />
