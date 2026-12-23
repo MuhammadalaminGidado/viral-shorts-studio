@@ -18,9 +18,15 @@ import {
 import { computeChunkedTranscriptionProgress } from './src/utils/processProgress';
 import { runWithConcurrency } from './src/utils/asyncPool';
 import {
+  TRANSCRIPTION_CHUNK_SECONDS,
+  anchorChunkTranscript,
   compactTranscriptForAnalysis,
+  extractStrictTranscriptForRange,
   extractTranscriptForRange,
+  formatAnchorTimestamp,
+  getTranscriptTimeBounds,
   normalizeRangeSrt,
+  parseRangeBounds,
 } from './src/utils/transcriptContext';
 import {
   buildDiskFingerprint,
@@ -63,19 +69,41 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const DISK_CHUNK_SECONDS = 300;
+const DISK_CHUNK_SECONDS = TRANSCRIPTION_CHUNK_SECONDS;
 const TRANSCRIPTION_CONCURRENCY = 3;
 
 const aiTokenCache = new AiTokenCache();
-const ANALYZE_CACHE_VERSION = 'analyze-v3';
-const CAPTIONS_CACHE_VERSION = 'captions-v4';
-const TRANSCRIBE_CACHE_VERSION = 'transcribe-v2';
+const ANALYZE_CACHE_VERSION = 'analyze-v4';
+const CAPTIONS_CACHE_VERSION = 'captions-v5';
+const TRANSCRIBE_CACHE_VERSION = 'transcribe-v3';
 
 function formatOffsetTag(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  return formatAnchorTimestamp(seconds);
+}
+
+async function probeAudioDurationSeconds(filePath: string, fallbackSeconds: number): Promise<number> {
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration',
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        filePath,
+      ],
+      { timeout: 15_000 }
+    );
+    const parsed = Number.parseFloat(stdout.trim());
+    if (Number.isFinite(parsed) && parsed > 0.05) {
+      return parsed;
+    }
+  } catch {
+    // Fall back to configured segment length if ffprobe is unavailable
+  }
+  return Math.max(1, fallbackSeconds);
 }
 
 let cachedAiClient: GoogleGenAI | null = null;
@@ -123,29 +151,37 @@ async function transcribeMediaSegment(params: {
   mediaBase64: string;
   mimeType: string;
   offsetSeconds: number;
+  durationSeconds?: number;
   filename?: string;
   bypassCache?: boolean;
   onRetry?: (note: string) => void;
 }): Promise<{ transcript: string; cached: boolean; tokensSaved: number }> {
-  const startSec = Math.max(0, Math.floor(params.offsetSeconds || 0));
+  const startSec = Math.max(0, Number(params.offsetSeconds) || 0);
+  const chunkDurSec = Math.max(
+    1,
+    Number.isFinite(params.durationSeconds) && (params.durationSeconds ?? 0) > 0
+      ? Number(params.durationSeconds)
+      : DISK_CHUNK_SECONDS
+  );
   const offsetTag = formatOffsetTag(startSec);
+  const durTag = formatOffsetTag(Math.ceil(chunkDurSec));
 
-  // Static instructions kept identical across segments to maximize implicit prefix caching.
+  // Prompt strictly for 0-based chunk-relative timestamps; code adds the exact probed offset.
   const staticTranscriptionInstruction = `You are a precise verbatim speech transcriber for long-form video editing.
 Transcribe all spoken dialogue cleanly into timestamped lines formatted strictly as:
 [MM:SS] Speaker: Spoken dialogue
 
 Rules:
-- Always start timestamps from the provided segment start offset. Add elapsed seconds within this segment to that start offset.
-- Keep each line concise (1-2 sentences or natural pause) so a clip editor can pinpoint exact 15-55s moments.
+- ALWAYS emit 0-based timestamps RELATIVE TO THE START OF THIS AUDIO CLIP ([00:00] at the start of this audio file up to the clip's duration). NEVER add any external offset.
+- Mark timestamp changes every 5-15 seconds at natural sentence or pause boundaries so a clip editor can cut exact 15-55s moments.
 - Distinguish speakers cleanly (e.g. Host, Guest, Speaker 1) when multiple voices are present.
-- If a segment contains only silence or non-speech music, return an empty string.
+- If this clip contains only silence or non-speech music, return an empty string.
 - Output plain transcript lines only — no markdown fences, summaries, or commentary.`;
 
   const promptText = [
     params.filename ? `Source Filename: ${params.filename}` : '',
-    `Segment Start Timestamp Offset: ${offsetTag} (${startSec} seconds into the full video).`,
-    'Transcribe the spoken dialogue in this media segment with accurate [MM:SS] timestamps.',
+    `Clip Duration: ${Math.round(chunkDurSec)} seconds (timestamps MUST run from [00:00] to [${durTag}]).`,
+    'Transcribe the spoken dialogue verbatim with accurate 0-based [MM:SS] timestamps.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -155,7 +191,8 @@ Rules:
     version: TRANSCRIBE_CACHE_VERSION,
     payload: {
       mimeType: params.mimeType,
-      offsetSeconds: startSec,
+      offsetSeconds: Math.round(startSec * 100) / 100,
+      durationSeconds: Math.round(chunkDurSec * 100) / 100,
       mediaSha256: sha256Short(params.mediaBase64),
     },
   });
@@ -222,7 +259,13 @@ Rules:
         },
       });
 
-      const transcript = (interaction.output_text ?? '').trim();
+      const rawTranscript = (interaction.output_text ?? '').trim();
+      // Deterministically anchor 0-based timestamps to the exact probed segment window
+      const anchoredTranscript = anchorChunkTranscript(
+        rawTranscript,
+        startSec,
+        chunkDurSec
+      );
       const approxAudioTokens = Math.max(
         50,
         Math.ceil((params.mediaBase64.length * 0.75) / 160)
@@ -230,10 +273,10 @@ Rules:
       const usage = extractInteractionTokens(
         interaction,
         `${staticTranscriptionInstruction}\n${promptText}`,
-        transcript
+        rawTranscript
       );
       return {
-        value: transcript,
+        value: anchoredTranscript,
         inputTokens: Math.max(usage.inputTokens, approxAudioTokens),
         outputTokens: usage.outputTokens,
         totalTokens: Math.max(usage.totalTokens, approxAudioTokens + usage.outputTokens),
@@ -292,7 +335,7 @@ async function startServer() {
     res.json({ ok: true, cleared });
   });
 
-  // 1. Viral Clip Discovery ("Clip Caption Analyst")
+  // 1. Two-Step Viral Clip Discovery ("Window Finder" -> Strict Code Slice -> "Isolated Packaging")
   app.post('/api/ai/analyze', async (req, res) => {
     try {
       const { transcript, youtubeUrl, projectTitle, bypassCache } = req.body as {
@@ -314,24 +357,29 @@ async function startServer() {
       }
 
       const ai = getAiClient();
+      const transcriptBounds = cleanTranscript ? getTranscriptTimeBounds(cleanTranscript) : null;
+      const hasTimestampedTranscript = Boolean(transcriptBounds?.hasTimestamps);
 
-      const systemInstruction = `You are "Clip Caption Analyst", an elite YouTube Shorts retention editor.
-Analyze the provided long-form video transcript (and/or URL context) and identify up to 10 high-retention viral moments suited for 9:16 vertical Shorts.
+      const step1SystemInstruction = `You are "Clip Caption Analyst", Step 1: High-Retention Timestamp Window Finder.
+Your ONLY job is to select up to 10 self-contained viral moments (15 to 55 seconds each) from the transcript.
 
 Strict requirements:
 - Each moment MUST be between 15 and 55 seconds long.
-- Provide exact "MM:SS-MM:SS" range matching timestamps in the transcript (or realistic timestamps if only URL/notes are provided).
+- Copy the EXACT "MM:SS-MM:SS" (or "HH:MM:SS-HH:MM:SS") timestamp boundaries directly from the transcript lines shown.
+- NEVER invent timestamps outside the transcript's start/end bounds.
 - Rank moments from 1 (highest viral potential) to N, with viralScore from 0 to 100.
-- transcriptExcerpt: copy the key verbatim spoken lines from inside ONLY that exact "MM:SS-MM:SS" range.
-- title: concise YouTube Shorts title (under 60 characters) strictly grounded in what is actually said in transcriptExcerpt for that exact range. NEVER invent claims, exaggerate beyond the dialogue, use a generic full-video title, or reference topics spoken outside that window.
-- hookMechanism: concise explanation (1-2 sentences) of the psychological retention trigger (curiosity gap, contrarian claim, high-stakes confession, pattern interrupt, etc.).
-- hookCaption: a spoiler-free 3 to 8 word opening hook burned onto the 3.0s still-image intro before dialogue starts, matching the actual subject of that clip. NEVER spoil the punchline or reference other segments.
-- tagline: a punchy 1-sentence editorial tagline (10 to 20 words) summarizing why this specific moment matters and grabs viewers, distinct from both title and hookCaption and faithful to transcriptExcerpt.`;
+- Do NOT write titles yet (a separate isolated step will title each clip strictly from its sliced verbatim dialogue).
+- hookMechanism: concise explanation (1 sentence) of why this window hooks viewers.`;
 
       const promptParts = [
-        cleanTitle ? `Project Title: ${cleanTitle}` : '',
+        cleanTitle ? `Project Title (context only): ${cleanTitle}` : '',
         cleanUrl ? `YouTube URL: ${cleanUrl}` : '',
-        cleanTranscript ? `Transcript:\n${cleanTranscript}` : 'No raw transcript provided; infer high-retention segment structure from the title and URL.',
+        hasTimestampedTranscript && transcriptBounds
+          ? `Transcript Timeline Bounds: [${formatOffsetTag(transcriptBounds.minSeconds)}] to [${formatOffsetTag(transcriptBounds.maxSeconds)}]`
+          : '',
+        cleanTranscript
+          ? `Transcript:\n${cleanTranscript}`
+          : 'No raw transcript provided; infer high-retention segment structure from the title and URL.',
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -351,13 +399,18 @@ Strict requirements:
         namespace: 'analyze',
         bypassCache: Boolean(bypassCache),
         compute: async () => {
-          const { result: interaction } = await withGeminiModelRetry({
+          let totalInputTokens = 0;
+          let totalOutputTokens = 0;
+          let totalAllTokens = 0;
+
+          // Step 1: Discover candidate timestamp windows
+          const { result: step1Interaction } = await withGeminiModelRetry({
             models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
             run: (model) =>
               ai.interactions.create({
                 model,
                 input: promptParts,
-                system_instruction: systemInstruction,
+                system_instruction: step1SystemInstruction,
                 generation_config: { thinking_level: 'medium' },
                 store: false,
                 response_format: {
@@ -366,75 +419,226 @@ Strict requirements:
                   schema: {
                     type: 'object',
                     properties: {
-                      clips: {
+                      windows: {
                         type: 'array',
                         items: {
                           type: 'object',
                           properties: {
                             rank: { type: 'integer' },
-                            title: { type: 'string' },
-                            tagline: { type: 'string' },
                             range: { type: 'string' },
-                            duration: { type: 'integer' },
                             viralScore: { type: 'integer' },
                             hookMechanism: { type: 'string' },
-                            hookCaption: { type: 'string' },
-                            transcriptExcerpt: { type: 'string' },
+                            fallbackTitle: { type: 'string' },
+                            fallbackTagline: { type: 'string' },
+                            fallbackHookCaption: { type: 'string' },
                           },
-                          required: [
-                            'rank',
-                            'title',
-                            'tagline',
-                            'range',
-                            'duration',
-                            'viralScore',
-                            'hookMechanism',
-                            'hookCaption',
-                            'transcriptExcerpt',
-                          ],
+                          required: ['rank', 'range', 'viralScore', 'hookMechanism'],
                         },
                       },
                     },
-                    required: ['clips'],
+                    required: ['windows'],
                   },
                 },
               }),
           });
 
-          const raw = interaction.output_text?.trim() || '{"clips":[]}';
-          const parsed = JSON.parse(raw) as {
-            clips?: Array<{
+          const step1Raw = step1Interaction.output_text?.trim() || '{"windows":[]}';
+          const step1Usage = extractInteractionTokens(
+            step1Interaction,
+            `${step1SystemInstruction}\n${promptParts}`,
+            step1Raw
+          );
+          totalInputTokens += step1Usage.inputTokens;
+          totalOutputTokens += step1Usage.outputTokens;
+          totalAllTokens += step1Usage.totalTokens;
+
+          const parsedStep1 = JSON.parse(step1Raw) as {
+            windows?: Array<{
               rank: number;
-              title: string;
-              tagline?: string;
               range: string;
-              duration: number;
               viralScore: number;
               hookMechanism: string;
-              hookCaption: string;
-              transcriptExcerpt?: string;
+              fallbackTitle?: string;
+              fallbackTagline?: string;
+              fallbackHookCaption?: string;
             }>;
           };
 
-          const clips = (parsed.clips ?? []).slice(0, 10).map((clip, idx) => ({
-            id: `clip-${Date.now()}-${idx + 1}`,
-            rank: clip.rank || idx + 1,
-            title: clip.title,
-            tagline: (clip.tagline ?? '').trim() || clip.hookCaption,
-            range: clip.range,
-            duration: Math.max(15, Math.min(55, Math.round(clip.duration || 30))),
-            viralScore: Math.max(0, Math.min(100, Math.round(clip.viralScore || 80))),
-            hookMechanism: clip.hookMechanism,
-            hookCaption: clip.hookCaption,
-            transcriptExcerpt: clip.transcriptExcerpt ?? '',
-          }));
+          // Deterministic validation & strict verbatim slicing in code
+          const validatedWindows: Array<{
+            rank: number;
+            range: string;
+            duration: number;
+            viralScore: number;
+            hookMechanism: string;
+            transcriptExcerpt: string;
+            fallbackTitle?: string;
+            fallbackTagline?: string;
+            fallbackHookCaption?: string;
+          }> = [];
 
-          const usage = extractInteractionTokens(
-            interaction,
-            `${systemInstruction}\n${promptParts}`,
-            raw
+          const seenRanges = new Set<string>();
+          for (const win of parsedStep1.windows ?? []) {
+            const bounds = parseRangeBounds(win.range ?? '');
+            if (!bounds) continue;
+            let [startSec, endSec] = bounds;
+
+            if (hasTimestampedTranscript && transcriptBounds) {
+              // Reject windows completely outside transcript timeline
+              if (startSec > transcriptBounds.maxSeconds + 3 || endSec < transcriptBounds.minSeconds - 3) {
+                continue;
+              }
+              startSec = Math.max(0, startSec);
+              endSec = Math.max(startSec + 10, endSec);
+            }
+
+            const duration = Math.max(15, Math.min(55, Math.round(endSec - startSec)));
+            const normalizedRange = `${formatOffsetTag(startSec)}-${formatOffsetTag(endSec)}`;
+            if (seenRanges.has(normalizedRange)) continue;
+            seenRanges.add(normalizedRange);
+
+            let excerpt = '';
+            if (hasTimestampedTranscript) {
+              const strictMatch = extractStrictTranscriptForRange(
+                cleanTranscript,
+                normalizedRange,
+                2,
+                2400
+              );
+              if (!strictMatch.exactWindowMatched || !strictMatch.excerpt.trim()) {
+                // Skip hallucinated/empty windows instead of stuffing unrelated lines
+                continue;
+              }
+              excerpt = strictMatch.excerpt.trim();
+            } else if (cleanTranscript) {
+              excerpt = extractTranscriptForRange(cleanTranscript, normalizedRange, 2, 1600).excerpt.trim();
+            }
+
+            validatedWindows.push({
+              rank: win.rank || validatedWindows.length + 1,
+              range: normalizedRange,
+              duration,
+              viralScore: Math.max(0, Math.min(100, Math.round(win.viralScore || 80))),
+              hookMechanism: (win.hookMechanism ?? '').trim(),
+              transcriptExcerpt: excerpt,
+              fallbackTitle: win.fallbackTitle,
+              fallbackTagline: win.fallbackTagline,
+              fallbackHookCaption: win.fallbackHookCaption,
+            });
+            if (validatedWindows.length >= 10) break;
+          }
+
+          // Step 2: Isolated titling pass — each call ONLY sees that clip's exact sliced dialogue
+          const step2SystemInstruction = `You are a precision YouTube Shorts packager.
+You are given ONLY the verbatim dialogue spoken inside ONE specific timestamp window.
+Generate:
+- title: high-CTR YouTube Shorts title strictly under 60 characters, describing ONLY what is actually said in the dialogue below. NEVER use a full-video title, invent claims, or mention topics not spoken here.
+- hookCaption: spoiler-free 3 to 8 word opening hook burned onto the intro still matching this exact clip's subject. NEVER spoil the punchline.
+- tagline: punchy 1-sentence editorial summary (10 to 20 words) distinct from both title and hookCaption and strictly faithful to the dialogue below.
+- hookMechanism: concise 1-sentence explanation of the retention trigger in this exact dialogue.`;
+
+          const packagedClips = new Array<{
+            id: string;
+            rank: number;
+            title: string;
+            tagline: string;
+            range: string;
+            duration: number;
+            viralScore: number;
+            hookMechanism: string;
+            hookCaption: string;
+            transcriptExcerpt: string;
+          }>(validatedWindows.length);
+
+          await runWithConcurrency(
+            validatedWindows.map((win, idx) => ({ win, idx })),
+            4,
+            async ({ win, idx }) => {
+              if (!win.transcriptExcerpt) {
+                packagedClips[idx] = {
+                  id: `clip-${Date.now()}-${idx + 1}`,
+                  rank: idx + 1,
+                  title: (win.fallbackTitle || cleanTitle || `Moment ${win.range}`).slice(0, 59),
+                  tagline: win.fallbackTagline || win.hookMechanism,
+                  range: win.range,
+                  duration: win.duration,
+                  viralScore: win.viralScore,
+                  hookMechanism: win.hookMechanism,
+                  hookCaption: win.fallbackHookCaption || 'Watch this moment',
+                  transcriptExcerpt: '',
+                };
+                return;
+              }
+
+              const step2Input = `Clip Timestamp Window: ${win.range} (${win.duration}s)\nVerbatim Dialogue Inside This Window ONLY:\n${win.transcriptExcerpt}`;
+              const { result: step2Interaction } = await withGeminiModelRetry({
+                models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+                run: (model) =>
+                  ai.interactions.create({
+                    model,
+                    input: step2Input,
+                    system_instruction: step2SystemInstruction,
+                    generation_config: { thinking_level: 'low' },
+                    store: false,
+                    response_format: {
+                      type: 'text',
+                      mime_type: 'application/json',
+                      schema: {
+                        type: 'object',
+                        properties: {
+                          title: { type: 'string' },
+                          tagline: { type: 'string' },
+                          hookCaption: { type: 'string' },
+                          hookMechanism: { type: 'string' },
+                        },
+                        required: ['title', 'tagline', 'hookCaption', 'hookMechanism'],
+                      },
+                    },
+                  }),
+              });
+
+              const step2Raw = step2Interaction.output_text?.trim() || '{}';
+              const step2Usage = extractInteractionTokens(
+                step2Interaction,
+                `${step2SystemInstruction}\n${step2Input}`,
+                step2Raw
+              );
+              totalInputTokens += step2Usage.inputTokens;
+              totalOutputTokens += step2Usage.outputTokens;
+              totalAllTokens += step2Usage.totalTokens;
+
+              const p2 = JSON.parse(step2Raw) as {
+                title?: string;
+                tagline?: string;
+                hookCaption?: string;
+                hookMechanism?: string;
+              };
+
+              const safeTitle = (p2.title ?? win.fallbackTitle ?? `Clip ${win.range}`).trim().slice(0, 59);
+              const safeHook = (p2.hookCaption ?? win.fallbackHookCaption ?? safeTitle).trim();
+              const safeTagline = (p2.tagline ?? win.fallbackTagline ?? safeHook).trim();
+
+              packagedClips[idx] = {
+                id: `clip-${Date.now()}-${idx + 1}`,
+                rank: idx + 1,
+                title: safeTitle,
+                tagline: safeTagline,
+                range: win.range,
+                duration: win.duration,
+                viralScore: win.viralScore,
+                hookMechanism: (p2.hookMechanism ?? win.hookMechanism).trim(),
+                hookCaption: safeHook,
+                transcriptExcerpt: win.transcriptExcerpt,
+              };
+            }
           );
-          return { value: clips, ...usage };
+
+          return {
+            value: packagedClips.filter(Boolean),
+            inputTokens: totalInputTokens,
+            outputTokens: totalOutputTokens,
+            totalTokens: totalAllTokens,
+          };
         },
       });
 
@@ -494,12 +698,15 @@ Strict requirements:
           : strictRange
             ? 2
             : 3;
-      const rangeMatch = extractTranscriptForRange(
-        transcriptContext,
-        cleanRange,
-        effectivePad,
-        3000
-      );
+      const rangeMatch = strictRange
+        ? extractStrictTranscriptForRange(transcriptContext, cleanRange, effectivePad, 3000)
+        : extractTranscriptForRange(transcriptContext, cleanRange, effectivePad, 3000);
+      if (strictRange && rangeMatch.hasTimestamps && !rangeMatch.excerpt.trim()) {
+        res.status(422).json({
+          error: `No spoken dialogue was found inside ${cleanRange}. Adjust the timestamp range or re-transcribe the video first.`,
+        });
+        return;
+      }
       const compactContext = rangeMatch.excerpt;
       const durationLabel =
         rangeMatch.durationSeconds > 0
@@ -632,10 +839,11 @@ Generate:
   // 3. Local Video / Audio Transcription
   app.post('/api/ai/transcribe', async (req, res) => {
     try {
-      const { mediaBase64, mimeType, offsetSeconds, filename, bypassCache } = req.body as {
+      const { mediaBase64, mimeType, offsetSeconds, durationSeconds, filename, bypassCache } = req.body as {
         mediaBase64?: string;
         mimeType?: string;
         offsetSeconds?: number;
+        durationSeconds?: number;
         filename?: string;
         bypassCache?: boolean;
       };
@@ -657,7 +865,11 @@ Generate:
         return;
       }
 
-      const startSec = Math.max(0, Math.floor(Number(offsetSeconds) || 0));
+      const startSec = Math.max(0, Number(offsetSeconds) || 0);
+      const durSec =
+        typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0
+          ? durationSeconds
+          : undefined;
       const ai = getAiClient();
       const audioAi = getAudioAiClient();
       const result = await transcribeMediaSegment({
@@ -666,6 +878,7 @@ Generate:
         mediaBase64: cleanBase64,
         mimeType: cleanMime,
         offsetSeconds: startSec,
+        durationSeconds: durSec,
         filename,
         bypassCache: Boolean(bypassCache),
       });
@@ -902,6 +1115,21 @@ Generate:
       }
 
       const totalChunks = chunkFiles.length;
+      // Measure true decoded duration of every chunk with ffprobe so cumulative
+      // startSeconds never drift due to MP3 frame or keyframe rounding.
+      const chunkDurations: number[] = [];
+      const chunkStarts: number[] = [];
+      let runningStart = 0;
+      for (const cf of chunkFiles) {
+        const dur = await probeAudioDurationSeconds(
+          path.join(tmpDir, cf),
+          DISK_CHUNK_SECONDS
+        );
+        chunkStarts.push(Math.round(runningStart * 100) / 100);
+        chunkDurations.push(Math.round(dur * 100) / 100);
+        runningStart += dur;
+      }
+
       const serverCp: ServerDiskCheckpoint =
         existingCheckpoint && existingCheckpoint.totalChunks === totalChunks
           ? {
@@ -961,7 +1189,7 @@ Generate:
         message:
           completedCount > 0
             ? `Resuming from checkpoint (${completedCount}/${totalChunks} done, ${missingIndices.length} remaining)...`
-            : `Transcribing ${totalChunks} audio chunk${totalChunks === 1 ? '' : 's'} (${Math.min(TRANSCRIPTION_CONCURRENCY, totalChunks)}x parallel)...`,
+            : `Transcribing ${totalChunks} anchored ${DISK_CHUNK_SECONDS}s audio chunk${totalChunks === 1 ? '' : 's'} (${Math.min(TRANSCRIPTION_CONCURRENCY, totalChunks)}x parallel)...`,
       });
 
       await runWithConcurrency(
@@ -970,7 +1198,8 @@ Generate:
         async (i) => {
           if (clientClosed) return;
 
-          const startSeconds = i * DISK_CHUNK_SECONDS;
+          const startSeconds = chunkStarts[i] ?? i * DISK_CHUNK_SECONDS;
+          const durationSeconds = chunkDurations[i] ?? DISK_CHUNK_SECONDS;
           const chunkPath = path.join(tmpDir, chunkFiles[i]);
           const mediaBase64 = fs.readFileSync(chunkPath).toString('base64');
 
@@ -980,6 +1209,7 @@ Generate:
             mediaBase64,
             mimeType: chunkMimeType,
             offsetSeconds: startSeconds,
+            durationSeconds,
             filename,
             bypassCache: Boolean(fresh),
             onRetry: (note) => {

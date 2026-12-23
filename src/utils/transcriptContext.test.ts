@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  anchorChunkTranscript,
   compactTranscriptForAnalysis,
+  extractStrictTranscriptForRange,
   extractTranscriptForRange,
+  formatAnchorTimestamp,
+  getTranscriptTimeBounds,
   normalizeRangeSrt,
   rangesMatch,
   sliceTranscriptForRange,
@@ -14,6 +18,97 @@ test('compactTranscriptForAnalysis removes blank lines and collapses extra space
     compactTranscriptForAnalysis(raw),
     '[00:05] Host: Hello world\n[00:12] Guest: Testing one two'
   );
+});
+
+test('formatAnchorTimestamp switches cleanly to HH:MM:SS past 1 hour', () => {
+  assert.equal(formatAnchorTimestamp(90), '01:30');
+  assert.equal(formatAnchorTimestamp(3665), '01:01:05');
+});
+
+test('anchorChunkTranscript shifts 0-based relative timestamps by probed chunk start', () => {
+  const raw = [
+    '[00:00] Host: Welcome back.',
+    '[00:24] Guest: Here is the exact insight.',
+    '[01:28] Host: Right before the end of chunk.',
+  ].join('\n');
+
+  const anchored = anchorChunkTranscript(raw, 540, 90);
+  assert.equal(
+    anchored,
+    [
+      '[09:00] Host: Welcome back.',
+      '[09:24] Guest: Here is the exact insight.',
+      '[10:28] Host: Right before the end of chunk.',
+    ].join('\n')
+  );
+});
+
+test('anchorChunkTranscript rescues accidentally absolute timestamps without double-adding', () => {
+  const raw = [
+    '[09:02] Host: Already absolute timestamp.',
+    '[09:40] Guest: Second absolute line.',
+    '[10:15] Host: Third absolute line.',
+  ].join('\n');
+
+  const anchored = anchorChunkTranscript(raw, 540, 90);
+  assert.equal(
+    anchored,
+    [
+      '[09:02] Host: Already absolute timestamp.',
+      '[09:40] Guest: Second absolute line.',
+      '[10:15] Host: Third absolute line.',
+    ].join('\n')
+  );
+});
+
+test('anchorChunkTranscript clamps out-of-range timestamps and enforces monotonic order', () => {
+  const raw = [
+    '[00:50] Host: First line.',
+    '[00:35] Guest: Slightly out-of-order line.',
+    '[04:10] Host: Hallucinated timestamp past chunk end.',
+  ].join('\n');
+
+  const anchored = anchorChunkTranscript(raw, 180, 90);
+  assert.equal(
+    anchored,
+    [
+      '[03:50] Host: First line.',
+      '[03:50] Guest: Slightly out-of-order line.',
+      '[04:30] Host: Hallucinated timestamp past chunk end.',
+    ].join('\n')
+  );
+});
+
+test('getTranscriptTimeBounds returns min/max timestamps accurately', () => {
+  const transcript = [
+    '[00:08] Host: Start',
+    '[04:12] Guest: Middle',
+    '[01:02:15] Host: End',
+  ].join('\n');
+  const bounds = getTranscriptTimeBounds(transcript);
+  assert.deepEqual(bounds, {
+    minSeconds: 8,
+    maxSeconds: 3735,
+    hasTimestamps: true,
+    lineCount: 3,
+  });
+});
+
+test('extractStrictTranscriptForRange returns empty excerpt instead of unrelated lines', () => {
+  const transcript = [
+    '[00:10] Host: Intro talk.',
+    '[02:00] Guest: Topic A.',
+    '[08:00] Host: Topic B much later.',
+  ].join('\n');
+
+  const emptyGap = extractStrictTranscriptForRange(transcript, '04:00-04:30', 2);
+  assert.equal(emptyGap.exactWindowMatched, false);
+  assert.equal(emptyGap.excerpt, '');
+  assert.equal(emptyGap.lineCount, 0);
+
+  const exactHit = extractStrictTranscriptForRange(transcript, '01:58-02:20', 2);
+  assert.equal(exactHit.exactWindowMatched, true);
+  assert.equal(exactHit.excerpt, '[02:00] Guest: Topic A.');
 });
 
 test('sliceTranscriptForRange extracts only lines within clip range plus padding', () => {

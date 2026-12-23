@@ -322,7 +322,7 @@ export function ViralAnalysisTab({
     e.target.value = '';
   };
 
-  const handleAnalyzeLocalClick = () => {
+  const handleAnalyzeLocalClick = (fresh?: boolean) => {
     if (!cleanDiskPath && !activeLocalFile) {
       setFormError('Enter a Local Disk Path or attach a local audio/video file before transcribing.');
       return;
@@ -340,6 +340,7 @@ export function ViralAnalysisTab({
         file: activeLocalFile,
         diskPath: cleanDiskPath || undefined,
         sourceVideoId: effectiveSource?.id,
+        fresh,
       },
       (generatedTranscript) => {
         setTranscript(generatedTranscript);
@@ -644,7 +645,7 @@ export function ViralAnalysisTab({
                     {cleanDiskPath}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>Extracts 16 kHz mono audio in 5-minute chunks</span>
+                  <span>Extracts 16 kHz mono audio in 90-second anchored chunks</span>
                 </>
               ) : activeLocalFile ? (
                 browserOversizeWarning ? (
@@ -665,7 +666,7 @@ export function ViralAnalysisTab({
                       {Math.max(0.1, Math.round((activeLocalFile.size / (1024 * 1024)) * 10) / 10)} MB
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>Extracts 16 kHz mono audio in 5-minute chunks</span>
+                    <span>Extracts 16 kHz mono audio in 90-second anchored chunks</span>
                   </>
                 )
               ) : (
@@ -836,8 +837,8 @@ export function ViralAnalysisTab({
             <div className="flex flex-wrap items-center justify-end gap-2.5">
               <button
                 type="button"
-                onClick={handleAnalyzeLocalClick}
                 disabled={!canTranscribeLocal || isTranscribingLocal || isAnalyzing}
+                onClick={() => handleAnalyzeLocalClick(false)}
                 className="inline-flex items-center gap-2 rounded-md border border-amber-500/60 bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-amber-300 transition-colors hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 <FileAudio className="h-3.5 w-3.5" />
@@ -847,6 +848,20 @@ export function ViralAnalysisTab({
                     : 'Transcribe & Analyze Video'}
                 </span>
               </button>
+
+              {transcript.trim() && canTranscribeLocal ? (
+                <button
+                  type="button"
+                  data-testid="retranscribe-fresh-btn"
+                  disabled={isTranscribingLocal || isAnalyzing}
+                  onClick={() => handleAnalyzeLocalClick(true)}
+                  title="Rebuild transcript with fresh 90s code-anchored timestamps (bypasses old cache)"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-zinc-300" />
+                  <span>Re-transcribe Fresh</span>
+                </button>
+              ) : null}
 
               <button
                 type="button"

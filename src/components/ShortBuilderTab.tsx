@@ -44,7 +44,7 @@ import {
   validateBuildShortPayload,
 } from '../utils/timecode';
 import {
-  extractTranscriptForRange,
+  extractStrictTranscriptForRange,
   rangesMatch,
 } from '../utils/transcriptContext';
 import { normalizeUploadedThumbnail } from '../utils/analysisThumbnail';
@@ -272,11 +272,17 @@ export function ShortBuilderTab({
     });
   };
   const validRange = isValidTimeRange(config.range);
-  const rangeTranscriptMatch = extractTranscriptForRange(
+  const rangeTranscriptMatch = extractStrictTranscriptForRange(
     project.transcript || '',
     config.range,
     3,
     3000
+  );
+  const hasEmptyTranscriptWindow = Boolean(
+    validRange &&
+      project.transcript?.trim() &&
+      rangeTranscriptMatch.hasTimestamps &&
+      !rangeTranscriptMatch.excerpt.trim()
   );
   const hasRangeMismatch = Boolean(
     config.srtRange &&
@@ -287,54 +293,104 @@ export function ShortBuilderTab({
   );
   const parsedCueCount = parseSrt(config.srtContent).length;
 
-  const handleGenerateFromSelectedRange = async (bypassCache?: boolean) => {
+  const rangeSyncSeqRef = useRef(0);
+  const lastAutoSyncedRangeRef = useRef<string | null>(null);
+  const latestConfigRef = useRef(config);
+  latestConfigRef.current = config;
+
+  const handleGenerateFromSelectedRange = async (
+    bypassCache?: boolean,
+    opts?: { auto?: boolean; targetRange?: string }
+  ) => {
     if (!onGenerateCaptionsForRange) return;
-    if (!validRange) {
-      setRangeCaptionError('Enter a valid Clip Range (MM:SS-MM:SS) before generating captions.');
+    const requestedRange = (opts?.targetRange ?? latestConfigRef.current.range).trim();
+    if (!isValidTimeRange(requestedRange)) {
+      if (!opts?.auto) {
+        setRangeCaptionError('Enter a valid Clip Range (MM:SS-MM:SS) before generating captions.');
+      }
       return;
     }
     if (!project.transcript?.trim()) {
-      setRangeCaptionError('Add or transcribe a video transcript in Analysis first.');
+      if (!opts?.auto) {
+        setRangeCaptionError('Add or transcribe a video transcript in Analysis first.');
+      }
       return;
     }
+    const seq = ++rangeSyncSeqRef.current;
     setRangeCaptionError(null);
-    setRangeCaptionStatus(null);
+    if (!opts?.auto) {
+      setRangeCaptionStatus(null);
+    }
     try {
       const matchedClip = project.analyzedClips.find((c) =>
-        rangesMatch(c.range, config.range)
+        rangesMatch(c.range, requestedRange)
       );
       const result = await onGenerateCaptionsForRange({
-        range: config.range.trim(),
+        range: requestedRange,
         clipTitle: matchedClip?.title,
         hookCaption: matchedClip?.hookCaption,
         bypassCache,
       });
+      // Discard stale response if user edited the range again while in flight
+      if (seq !== rangeSyncSeqRef.current) return;
       const cueCount = parseSrt(result.srtContent).length;
-      update({
+      const latest = latestConfigRef.current;
+      onChangeConfig({
+        ...latest,
         srtContent: result.srtContent,
         srtRange: result.range,
         showSubtitles: true,
-        youtubeTitle: result.title || config.youtubeTitle,
-        youtubeDescription: result.description || config.youtubeDescription,
+        youtubeTitle: result.title || latest.youtubeTitle,
+        youtubeDescription: result.description || latest.youtubeDescription,
         hashtags:
-          result.hashtags && result.hashtags.length > 0 ? result.hashtags : config.hashtags,
+          result.hashtags && result.hashtags.length > 0 ? result.hashtags : latest.hashtags,
       });
-      setSrtExpanded(true);
+      if (!opts?.auto) {
+        setSrtExpanded(true);
+      }
       setRangeCaptionStatus(
-        result.cached && result.tokensSaved
-          ? `Synced title & ${cueCount} cues for ${result.range} from cache · saved ~${result.tokensSaved.toLocaleString()} tokens`
-          : `Synced title & ${cueCount} cues from ${result.range} (${result.lineCount} transcript line${result.lineCount === 1 ? '' : 's'}).`
+        opts?.auto
+          ? `Auto-synced title & ${cueCount} cues for ${result.range}.`
+          : result.cached && result.tokensSaved
+            ? `Synced title & ${cueCount} cues for ${result.range} from cache · saved ~${result.tokensSaved.toLocaleString()} tokens`
+            : `Synced title & ${cueCount} cues from ${result.range} (${result.lineCount} transcript line${result.lineCount === 1 ? '' : 's'}).`
       );
-      setRequestedPhase((prev) => ({
-        phase: 'clip',
-        nonce: (prev?.nonce ?? 0) + 1,
-      }));
+      if (!opts?.auto) {
+        setRequestedPhase((prev) => ({
+          phase: 'clip',
+          nonce: (prev?.nonce ?? 0) + 1,
+        }));
+      }
     } catch (err) {
+      if (seq !== rangeSyncSeqRef.current) return;
       setRangeCaptionError(
         err instanceof Error ? err.message : 'Could not generate captions for this range.'
       );
     }
   };
+
+  // Automatically regenerate title & synced captions when user edits Clip Range
+  useEffect(() => {
+    if (!onGenerateCaptionsForRange) return;
+    if (!validRange || !project.transcript?.trim()) return;
+    if (hasEmptyTranscriptWindow) return;
+    const cleanRange = config.range.trim();
+    if (!config.srtRange || rangesMatch(config.srtRange, cleanRange)) {
+      lastAutoSyncedRangeRef.current = cleanRange;
+      return;
+    }
+    if (lastAutoSyncedRangeRef.current === cleanRange) return;
+
+    const timer = window.setTimeout(() => {
+      lastAutoSyncedRangeRef.current = cleanRange;
+      void handleGenerateFromSelectedRange(false, {
+        auto: true,
+        targetRange: cleanRange,
+      });
+    }, 700);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config.range, config.srtRange, validRange, hasEmptyTranscriptWindow, project.transcript]);
 
   const allAssets = [...project.assets, ...sharedAssets];
   const logoAndOverlayAssets = allAssets.filter(
@@ -545,15 +601,36 @@ export function ShortBuilderTab({
             </div>
           </div>
 
-          {hasRangeMismatch ? (
+          {hasEmptyTranscriptWindow ? (
+            <div
+              data-testid="range-empty-window-warning"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-500/40 bg-red-950/20 px-3 py-2 text-xs text-red-200"
+            >
+              <span>
+                No spoken dialogue matched <span className="font-mono text-red-300">{config.range}</span> in the transcript. Adjust the range or re-transcribe the video so timestamps align.
+              </span>
+            </div>
+          ) : hasRangeMismatch ? (
             <div
               data-testid="range-mismatch-warning"
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-950/20 px-3 py-2 text-xs text-amber-200"
             >
-              <span>
-                Current title & subtitles were generated for{' '}
-                <span className="font-mono text-amber-300">{config.srtRange}</span> — regenerate
-                for <span className="font-mono text-amber-300">{config.range}</span> to stay in sync.
+              <span className="inline-flex items-center gap-1.5">
+                {isGeneratingCaptions ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
+                    <span>
+                      Auto-syncing title & subtitles for{' '}
+                      <span className="font-mono text-amber-300">{config.range}</span>...
+                    </span>
+                  </>
+                ) : (
+                  <span>
+                    Current title & subtitles were generated for{' '}
+                    <span className="font-mono text-amber-300">{config.srtRange}</span> — auto-syncing for{' '}
+                    <span className="font-mono text-amber-300">{config.range}</span>.
+                  </span>
+                )}
               </span>
               {onGenerateCaptionsForRange ? (
                 <button
@@ -563,7 +640,7 @@ export function ShortBuilderTab({
                   className="inline-flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <Sparkles className="h-3 w-3" />
-                  <span>Regenerate for Range</span>
+                  <span>{isGeneratingCaptions ? 'Syncing...' : 'Sync Now'}</span>
                 </button>
               ) : null}
             </div>

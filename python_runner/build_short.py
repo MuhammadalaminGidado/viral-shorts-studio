@@ -567,7 +567,7 @@ def build_short(
 
             inputs.extend([
                 *hook_input_args,
-                "-ss", f"{start_sec:.3f}", "-to", f"{end_sec:.3f}", "-i", str(video_path),
+                "-ss", f"{start_sec:.3f}", "-t", f"{clip_duration:.3f}", "-i", str(video_path),
                 "-i", str(riser),
                 "-i", str(hit),
             ])
@@ -615,7 +615,7 @@ def build_short(
                     "[v_hook][v_main]concat=n=2:v=1:a=0[v_base]",
                 ])
         else:
-            inputs.extend(["-ss", f"{start_sec:.3f}", "-to", f"{end_sec:.3f}", "-i", str(video_path)])
+            inputs.extend(["-ss", f"{start_sec:.3f}", "-t", f"{clip_duration:.3f}", "-i", str(video_path)])
             next_idx = 1
             main_v_in = "0:v"
             main_a_in = "0:a"

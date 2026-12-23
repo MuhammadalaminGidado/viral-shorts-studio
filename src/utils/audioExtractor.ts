@@ -93,7 +93,7 @@ export function encodeMonoWav(samples: Float32Array, sampleRate: number): Uint8A
 export function chunkAudioSamples(
   samples: Float32Array,
   sampleRate: number,
-  maxChunkSeconds: number = 300
+  maxChunkSeconds: number = 90
 ): Array<{ startSeconds: number; durationSeconds: number; samples: Float32Array }> {
   if (samples.length === 0 || sampleRate <= 0) return [];
   const maxSamples = Math.max(sampleRate, Math.floor(maxChunkSeconds * sampleRate));
@@ -103,8 +103,8 @@ export function chunkAudioSamples(
     const end = Math.min(samples.length, offset + maxSamples);
     const slice = samples.subarray(offset, end);
     chunks.push({
-      startSeconds: Math.round(offset / sampleRate),
-      durationSeconds: Math.max(1, Math.round(slice.length / sampleRate)),
+      startSeconds: Math.round((offset / sampleRate) * 100) / 100,
+      durationSeconds: Math.max(0.5, Math.round((slice.length / sampleRate) * 100) / 100),
       samples: slice,
     });
   }
@@ -168,7 +168,7 @@ export async function extractMediaForTranscription(file: File): Promise<{
         channels.push(decoded.getChannelData(c));
       }
       const monoSamples = mixAndDownsampleToMono(channels, decoded.sampleRate, TARGET_SAMPLE_RATE);
-      const rawChunks = chunkAudioSamples(monoSamples, TARGET_SAMPLE_RATE, 300);
+      const rawChunks = chunkAudioSamples(monoSamples, TARGET_SAMPLE_RATE, 90);
 
       if (rawChunks.length > 0) {
         return {

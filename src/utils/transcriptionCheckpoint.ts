@@ -20,8 +20,8 @@ export interface TranscriptionCheckpoint {
   updatedAt: string;
 }
 
-const STORAGE_PREFIX = 'vss_tx_checkpoint_v1:';
-const INDEX_STORAGE_KEY = 'vss_tx_checkpoint_index_v1';
+const STORAGE_PREFIX = 'vss_tx_checkpoint_v2:';
+const INDEX_STORAGE_KEY = 'vss_tx_checkpoint_index_v2';
 
 export function buildCheckpointKey(params: {
   projectId: string;
@@ -88,7 +88,7 @@ export function createInitialCheckpoint(params: {
     diskPath: params.diskPath,
     sourceVideoId: params.sourceVideoId,
     totalChunks: 0,
-    chunkDurationSeconds: params.chunkDurationSeconds ?? 300,
+    chunkDurationSeconds: params.chunkDurationSeconds ?? 90,
     completedChunks: {},
     transcriptComplete: false,
     fullTranscript: '',

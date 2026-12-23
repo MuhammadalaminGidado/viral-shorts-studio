@@ -11,7 +11,7 @@ import { TopBar } from './components/TopBar';
 import { ViralAnalysisTab } from './components/ViralAnalysisTab';
 import type { ProgressUpdate } from './utils/processProgress';
 import { formatPageTitle } from './utils/pageTitle';
-import { extractTranscriptForRange } from './utils/transcriptContext';
+import { extractStrictTranscriptForRange } from './utils/transcriptContext';
 import { getClipThumbnailTimestampSeconds } from './utils/analysisThumbnail';
 import { formatSecondsToTimecode } from './utils/timecode';
 import {
@@ -204,13 +204,17 @@ function StudioWorkspace() {
   ) => {
     if (!activeProject) return;
     const rangeMatch = activeProject.transcript
-      ? extractTranscriptForRange(activeProject.transcript, clip.range, 3, 3000)
+      ? extractStrictTranscriptForRange(activeProject.transcript, clip.range, 3, 3000)
       : null;
     const transcriptContext =
       (rangeMatch?.exactWindowMatched ? rangeMatch.excerpt.trim() : '') ||
       clip.transcriptExcerpt?.trim() ||
-      rangeMatch?.excerpt?.trim() ||
-      clip.hookMechanism;
+      '';
+    if (rangeMatch?.hasTimestamps && !transcriptContext) {
+      throw new Error(
+        `No spoken dialogue was found inside ${clip.range}. Adjust the timestamp range or re-transcribe the video first.`
+      );
+    }
 
     const generated = await generateCaptionsMutation.mutateAsync({
       clipRange: clip.range,
@@ -252,7 +256,7 @@ function StudioWorkspace() {
       throw new Error('Select a project first.');
     }
     const cleanRange = opts.range.trim();
-    const rangeMatch = extractTranscriptForRange(
+    const rangeMatch = extractStrictTranscriptForRange(
       activeProject.transcript || '',
       cleanRange,
       3,
@@ -261,7 +265,9 @@ function StudioWorkspace() {
     const transcriptContext = rangeMatch.excerpt.trim();
     if (!transcriptContext) {
       throw new Error(
-        'No transcript available for this timestamp range. Transcribe or paste a transcript in Analysis first.'
+        rangeMatch.hasTimestamps
+          ? `No spoken dialogue was found inside ${cleanRange}. Adjust the timestamp range or re-transcribe the video first.`
+          : 'No transcript available for this timestamp range. Transcribe or paste a transcript in Analysis first.'
       );
     }
 

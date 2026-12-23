@@ -711,6 +711,7 @@ export const studioApi = {
     mediaBase64: string;
     mimeType: string;
     offsetSeconds: number;
+    durationSeconds?: number;
     filename?: string;
     bypassCache?: boolean;
   }): Promise<{ transcript: string; cached?: boolean; tokensSaved?: number }> {
@@ -778,7 +779,7 @@ export const studioApi = {
             projectId: options?.projectId ?? 'default',
             sourceLabel: file.name,
             sourceVideoId: options?.sourceVideoId,
-            chunkDurationSeconds: 300,
+            chunkDurationSeconds: 90,
           });
     cp.totalChunks = total;
 
@@ -820,6 +821,7 @@ export const studioApi = {
           mediaBase64: chunk.base64,
           mimeType: chunk.mimeType,
           offsetSeconds: chunk.startSeconds,
+          durationSeconds: chunk.durationSeconds,
           filename: file.name,
         });
         const cleanSeg = transcript.trim();
@@ -899,7 +901,7 @@ export const studioApi = {
         sourceLabel: diskPath.split(/[\\/]/).pop() || diskPath,
         diskPath,
         sourceVideoId: options?.sourceVideoId,
-        chunkDurationSeconds: 300,
+        chunkDurationSeconds: 90,
       });
 
     onProgress?.({
@@ -1067,6 +1069,7 @@ export const studioApi = {
     diskPath?: string;
     cfg: RunnerConfig;
     checkpointKey?: string;
+    fresh?: boolean;
     onProgress?: (update: ProgressUpdate) => void;
     onTranscriptUpdate?: (partialTranscript: string) => void;
   }): Promise<string> {
@@ -1124,10 +1127,10 @@ export const studioApi = {
             sourceLabel: session.filename,
             diskPath,
             sourceVideoId,
-            chunkDurationSeconds: session.chunkDurationSeconds || 300,
+            chunkDurationSeconds: session.chunkDurationSeconds || 90,
           });
     cp.totalChunks = totalChunks;
-    cp.chunkDurationSeconds = session.chunkDurationSeconds || 300;
+    cp.chunkDurationSeconds = session.chunkDurationSeconds || 90;
 
     const parts = new Array<string>(totalChunks).fill('');
     for (const [k, text] of Object.entries(cp.completedChunks)) {
@@ -1167,6 +1170,7 @@ export const studioApi = {
         const chunk = await fetchJson<{
           index: number;
           startSeconds: number;
+          durationSeconds?: number;
           mimeType: string;
           filename: string;
           base64: string;
@@ -1176,7 +1180,9 @@ export const studioApi = {
           mediaBase64: chunk.base64,
           mimeType: chunk.mimeType,
           offsetSeconds: chunk.startSeconds,
+          durationSeconds: chunk.durationSeconds,
           filename: chunk.filename,
+          bypassCache: Boolean(params.fresh),
         });
 
         const cleanSeg = transcript.trim();

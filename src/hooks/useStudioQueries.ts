@@ -238,6 +238,7 @@ export function useTranscribeAndAnalyzeLocalVideo(
             diskPath: cleanDiskPath || undefined,
             cfg,
             checkpointKey: cpKey,
+            fresh: vars.fresh,
             onProgress: vars.onProgress,
             onTranscriptUpdate: vars.onTranscriptReady,
           });

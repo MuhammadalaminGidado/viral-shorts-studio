@@ -23,7 +23,7 @@ from pydantic import BaseModel
 PROJECTS_ROOT = Path.home() / "Desktop" / "shorts_projects"
 SHARED_ASSETS_DIR = PROJECTS_ROOT / "_shared_assets"
 SCRIPTS_DIR = Path(__file__).resolve().parent
-CHUNK_SECONDS = 300
+CHUNK_SECONDS = 90
 
 ALLOWED_MEDIA_EXTENSIONS = {
     ".mp4",
@@ -1640,20 +1640,27 @@ def create_audio_chunks(project_id: str, req: AudioChunksRequest) -> dict[str, A
         raise HTTPException(status_code=500, detail="ffmpeg produced zero audio chunks.")
 
     chunks_meta: list[dict[str, Any]] = []
+    running_start = 0.0
     for idx, cf in enumerate(chunk_files):
+        info = probe_media(cf)
+        probed_dur = float(info.get("duration") or 0.0)
+        actual_dur = round(probed_dur if probed_dur > 0.05 else float(CHUNK_SECONDS), 2)
+        chunk_start = round(running_start, 2)
         chunks_meta.append(
             {
                 "index": idx,
-                "startSeconds": idx * CHUNK_SECONDS,
-                "durationSeconds": CHUNK_SECONDS,
+                "startSeconds": chunk_start,
+                "durationSeconds": actual_dur,
                 "sizeBytes": cf.stat().st_size,
             }
         )
+        running_start += actual_dur
 
     with AUDIO_SESSIONS_LOCK:
         AUDIO_SESSIONS[session_id] = {
             "dir": tmp_dir,
             "files": chunk_files,
+            "chunksMeta": chunks_meta,
             "mimeType": chunk_mime,
             "filename": target_path.name,
             "createdAt": now_iso(),
@@ -1682,10 +1689,16 @@ def get_audio_chunk(session_id: str, chunk_index: int) -> dict[str, Any]:
     if not chunk_path.is_file():
         raise HTTPException(status_code=404, detail="Audio chunk file missing.")
 
+    chunks_meta: list[dict[str, Any]] = session.get("chunksMeta") or []
+    entry = chunks_meta[chunk_index] if chunk_index < len(chunks_meta) else {}
+    start_sec = float(entry.get("startSeconds", chunk_index * CHUNK_SECONDS))
+    dur_sec = float(entry.get("durationSeconds", CHUNK_SECONDS))
+
     chunk_b64 = base64.b64encode(chunk_path.read_bytes()).decode("ascii")
     return {
         "index": chunk_index,
-        "startSeconds": chunk_index * CHUNK_SECONDS,
+        "startSeconds": start_sec,
+        "durationSeconds": dur_sec,
         "mimeType": session.get("mimeType", "audio/wav"),
         "filename": session["filename"],
         "base64": chunk_b64,
@@ -1842,13 +1855,21 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
     source_meta = meta.get("source") or {}
     render_range = req.range
     hook_at = req.hookAt
+    source_dur = float(source_meta.get("duration") or 0.0)
     if source_meta.get("is_trimmed") and source_meta.get("section_range"):
         sec_range = source_meta["section_range"]
-        sec_start = parse_to_seconds(sec_range.split("-", 1)[0])
-        if parse_to_seconds(req.range.split("-", 1)[0]) >= sec_start:
+        sec_start, sec_end = [parse_to_seconds(x) for x in sec_range.split("-", 1)]
+        req_start, req_end = [parse_to_seconds(x) for x in req.range.split("-", 1)]
+        # Only convert when the requested timestamps lie in the original full-video
+        # coordinate space (beyond the trimmed clip length or explicitly absolute).
+        req_is_absolute = (
+            source_dur <= 0.0
+            or req_end > source_dur + 1.0
+        ) and req_start >= sec_start - 0.5 and req_end <= sec_end + 1.0
+        if req_is_absolute:
             render_range = to_relative_range(req.range, sec_range)
-        if hook_at and parse_to_seconds(hook_at) >= sec_start:
-            hook_at = f"{max(0.0, parse_to_seconds(hook_at) - sec_start):.2f}"
+            if hook_at and parse_to_seconds(hook_at) >= sec_start:
+                hook_at = f"{max(0.0, parse_to_seconds(hook_at) - sec_start):.2f}"
 
     cmd = [
         "python3",
