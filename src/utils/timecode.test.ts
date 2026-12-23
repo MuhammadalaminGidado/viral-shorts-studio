@@ -7,11 +7,14 @@ import {
   formatSrt,
   getActiveCueAtRenderTime,
   inferQualityFromDimensions,
+  isCaptionVisibleAtTime,
   isValidTimeRange,
   nextVersionedFilename,
   parseRangeToDuration,
   parseSrt,
   parseTimecodeToSeconds,
+  resolveBackgroundTuning,
+  resolveCaptionAndIntroFlags,
   sanitizeVideoFilename,
   shiftSrtCues,
   slugifyProjectName,
@@ -151,6 +154,99 @@ test('validateBuildShortPayload and buildCliPreviewCommand handle text styling a
     videoScale: 250,
   });
   assert.equal(badScaleErrors.length, 1);
+
+  // Clip-only caption with 3s intro delay
+  const clipOnlyConfig: RenderConfig = {
+    ...validConfig,
+    showCaptionOnIntro: false,
+    showCaptionOnClip: true,
+  };
+  const clipOnlyFlags = resolveCaptionAndIntroFlags(clipOnlyConfig);
+  assert.equal(clipOnlyFlags.introDelayEnabled, true);
+  assert.equal(clipOnlyFlags.introDurationSeconds, 3);
+  assert.equal(clipOnlyFlags.showCaptionOnIntro, false);
+  assert.equal(clipOnlyFlags.showCaptionOnClip, true);
+  assert.equal(clipOnlyFlags.hasAnyCaption, true);
+  assert.equal(clipOnlyFlags.captionStartSeconds, 3);
+  assert.equal(clipOnlyFlags.captionEndSeconds, null);
+  const clipOnlyCli = buildCliPreviewCommand('ep-42', clipOnlyConfig);
+  assert.match(clipOnlyCli, /--no-caption-on-intro/);
+  assert.match(clipOnlyCli, /--caption-on-clip/);
+  assert.doesNotMatch(clipOnlyCli, /--no-intro-delay/);
+
+  // No intro delay (0:00 immediate start) with caption on clip
+  const noDelayClipCaption: RenderConfig = {
+    ...validConfig,
+    introDelayEnabled: false,
+    showCaptionOnIntro: true,
+    showCaptionOnClip: true,
+  };
+  const noDelayFlags = resolveCaptionAndIntroFlags(noDelayClipCaption);
+  assert.equal(noDelayFlags.introDelayEnabled, false);
+  assert.equal(noDelayFlags.introDurationSeconds, 0);
+  assert.equal(noDelayFlags.hasAnyCaption, true);
+  assert.equal(noDelayFlags.captionStartSeconds, 0);
+  assert.equal(noDelayFlags.captionEndSeconds, null);
+  const noDelayCli = buildCliPreviewCommand('ep-42', noDelayClipCaption);
+  assert.match(noDelayCli, /--no-intro-delay/);
+  assert.match(noDelayCli, /--caption-on-clip/);
+  assert.doesNotMatch(noDelayCli, /--hook-at/);
+
+  // No intro delay + clip caption off -> no hookText required
+  const noDelayNoCaption: RenderConfig = {
+    ...validConfig,
+    introDelayEnabled: false,
+    showCaptionOnIntro: true,
+    showCaptionOnClip: false,
+    hookText: '',
+  };
+  assert.deepEqual(validateBuildShortPayload(noDelayNoCaption), []);
+  assert.match(buildCliPreviewCommand('ep-42', noDelayNoCaption), /--no-hook-caption/);
+
+  // Full customization: custom intro duration, muted sound, caption timing window, subtitle offset,
+  // bg blur/brightness/saturation, video X/Y offset, and custom logo coordinates
+  const customConfig: RenderConfig = {
+    ...validConfig,
+    introDelaySeconds: 1.5,
+    introSoundEnabled: false,
+    captionStartSeconds: 2.0,
+    captionEndSeconds: 8.5,
+    subtitleOffsetSeconds: -0.5,
+    bgBlurStrength: 40,
+    bgBrightness: -30,
+    bgSaturation: 60,
+    videoScale: 120,
+    videoOffsetX: -12,
+    videoOffsetY: 8,
+    logoPath: '_shared_assets/mark.png',
+    logoPositionMode: 'custom',
+    logoX: 25,
+    logoY: 18,
+  };
+  assert.deepEqual(validateBuildShortPayload(customConfig), []);
+  assert.equal(isCaptionVisibleAtTime(customConfig, 1.0), false);
+  assert.equal(isCaptionVisibleAtTime(customConfig, 5.0), true);
+  assert.equal(isCaptionVisibleAtTime(customConfig, 9.0), false);
+  assert.deepEqual(resolveBackgroundTuning(customConfig), {
+    bgBlurStrength: 40,
+    bgBrightness: -30,
+    bgSaturation: 60,
+  });
+  const cues = parseSrt(`1\n00:00:01,000 --> 00:00:03,000\nHi`);
+  assert.equal(getActiveCueAtRenderTime(cues, 2.2, 1.5, -0.5)?.text, 'Hi');
+  const customCli = buildCliPreviewCommand('ep-42', customConfig);
+  assert.match(customCli, /--intro-duration 1\.5/);
+  assert.match(customCli, /--no-intro-sound/);
+  assert.match(customCli, /--caption-start 2/);
+  assert.match(customCli, /--caption-end 8\.5/);
+  assert.match(customCli, /--subtitle-offset -0\.5/);
+  assert.match(customCli, /--bg-blur 40/);
+  assert.match(customCli, /--bg-brightness -30/);
+  assert.match(customCli, /--bg-saturation 60/);
+  assert.match(customCli, /--video-offset-x -12/);
+  assert.match(customCli, /--video-offset-y 8/);
+  assert.match(customCli, /--logo-x 25/);
+  assert.match(customCli, /--logo-y 18/);
 });
 
 test('nextVersionedFilename appends (1) and increments strictly without overwriting old videos', () => {

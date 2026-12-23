@@ -20,6 +20,7 @@ import {
   formatSecondsToTimecode,
   nextVersionedFilename,
   parseRangeToDuration,
+  resolveCaptionAndIntroFlags,
   sanitizeVideoFilename,
   slugifyProjectName,
 } from '../utils/timecode';
@@ -186,13 +187,28 @@ export const mockLocalStore = {
         hookPosition: 'top',
         showHookCaption: true,
         permanentHookCaption: false,
+        showCaptionOnIntro: true,
+        showCaptionOnClip: false,
+        introDelayEnabled: true,
+        introDelaySeconds: 3,
+        introSoundEnabled: true,
+        introRiserVolume: 100,
+        introHitVolume: 100,
         showSubtitles: true,
+        subtitleOffsetSeconds: 0,
         videoScale: 100,
+        videoOffsetX: 0,
         videoOffsetY: 0,
+        bgBlurStrength: 24,
+        bgBrightness: -18,
+        bgSaturation: 115,
         srtContent: '',
         logoAssetId: readSharedAssets()[0]?.id,
         logoPath: readSharedAssets()[0]?.relativePath,
         logoPos: 'bottom-center',
+        logoPositionMode: 'preset',
+        logoX: 50,
+        logoY: 82,
         logoWidth: 260,
         logoOpacity: 0.95,
         overlays: [],
@@ -473,18 +489,23 @@ export const mockLocalStore = {
       project?.thumbnailUrl ||
       GENERATED_IMAGES.shortFounders;
 
+    const captionFlags = resolveCaptionAndIntroFlags(config);
     const job: RenderJob = {
       id: jobId,
       projectId,
       status: 'running',
       progress: 12,
-      stage: `Preparing ${filename} · 3.0s still intro`,
+      stage: captionFlags.introDelayEnabled
+        ? `Preparing ${filename} · 3.0s still intro`
+        : `Preparing ${filename} · immediate start (0:00)`,
       outputClipId: filename,
       logs: [
         `[${new Date().toLocaleTimeString()}] Job ${jobId} queued for project "${projectId}"`,
         `[${new Date().toLocaleTimeString()}] Output target: output/${filename} (preserving all previous renders)`,
         `[${new Date().toLocaleTimeString()}] Extracting source segment ${config.range} from ${config.sourcePath}`,
-        `[${new Date().toLocaleTimeString()}] Building 3.0s still intro (hookAt=${config.introMode === 'image' ? config.hookImagePath : config.hookAt}, no AI VO)`,
+        captionFlags.introDelayEnabled
+          ? `[${new Date().toLocaleTimeString()}] Building 3.0s still intro (hookAt=${config.introMode === 'image' ? config.hookImagePath : config.hookAt}, no AI VO)`
+          : `[${new Date().toLocaleTimeString()}] Start delay disabled — starting clip immediately at 0:00`,
       ],
       createdAt: now,
       updatedAt: now,
@@ -506,12 +527,16 @@ export const mockLocalStore = {
       current.logs.push(
         config.showSubtitles === false
           ? `[${new Date().toLocaleTimeString()}] Subtitles turned off — skipping dialogue subtitle burn-in`
-          : `[${new Date().toLocaleTimeString()}] Shifting SRT cues +3.0s and burning captions (${config.font} ${config.fontSize}px, marginTop=${config.captionMarginTop})`,
-        config.showHookCaption === false
-          ? `[${new Date().toLocaleTimeString()}] Opening hook caption turned off`
-          : config.permanentHookCaption
-            ? `[${new Date().toLocaleTimeString()}] Keeping caption permanently visible for full video duration`
-            : `[${new Date().toLocaleTimeString()}] Burning opening hook caption on 0–3s still intro`
+          : captionFlags.introDelayEnabled
+            ? `[${new Date().toLocaleTimeString()}] Shifting SRT cues +3.0s and burning subtitles (${config.font} ${config.fontSize}px, marginTop=${config.captionMarginTop})`
+            : `[${new Date().toLocaleTimeString()}] Burning subtitles from 0:00 with no intro delay (${config.font} ${config.fontSize}px, marginTop=${config.captionMarginTop})`,
+        !captionFlags.hasAnyCaption
+          ? `[${new Date().toLocaleTimeString()}] Caption turned off for intro and clip`
+          : captionFlags.introDelayEnabled && captionFlags.showCaptionOnIntro && captionFlags.showCaptionOnClip
+            ? `[${new Date().toLocaleTimeString()}] Burning caption on both 0–3s intro and main clip`
+            : captionFlags.introDelayEnabled && captionFlags.showCaptionOnIntro
+              ? `[${new Date().toLocaleTimeString()}] Burning caption on 0–3s still intro only`
+              : `[${new Date().toLocaleTimeString()}] Burning caption on main clip only`
       );
       current.updatedAt = new Date().toISOString();
     }, 650);

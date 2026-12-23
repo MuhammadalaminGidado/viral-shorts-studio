@@ -201,12 +201,13 @@ export function shiftSrtCues(cues: SrtCue[], offsetSeconds: number): SrtCue[] {
 export function getActiveCueAtRenderTime(
   cues: SrtCue[],
   renderTimeSeconds: number,
-  introDurationSeconds: number = INTRO_STILL_DURATION_SECONDS
+  introDurationSeconds: number = INTRO_STILL_DURATION_SECONDS,
+  subtitleOffsetSeconds: number = 0
 ): SrtCue | null {
   if (renderTimeSeconds < introDurationSeconds) {
     return null;
   }
-  const dialogueTime = renderTimeSeconds - introDurationSeconds;
+  const dialogueTime = renderTimeSeconds - introDurationSeconds - subtitleOffsetSeconds;
   for (const cue of cues) {
     const start = srtTimestampToSeconds(cue.startTime);
     const end = srtTimestampToSeconds(cue.endTime);
@@ -215,6 +216,112 @@ export function getActiveCueAtRenderTime(
     }
   }
   return null;
+}
+
+export function resolveBackgroundTuning(config: RenderConfig): {
+  bgBlurStrength: number;
+  bgBrightness: number;
+  bgSaturation: number;
+} {
+  const defaultBrightness = config.bgMode === 'image' ? -12 : -18;
+  const defaultSaturation = config.bgMode === 'image' ? 100 : 115;
+  return {
+    bgBlurStrength: Math.min(60, Math.max(0, config.bgBlurStrength ?? 24)),
+    bgBrightness: Math.min(30, Math.max(-50, config.bgBrightness ?? defaultBrightness)),
+    bgSaturation: Math.min(200, Math.max(0, config.bgSaturation ?? defaultSaturation)),
+  };
+}
+
+export function resolveCaptionAndIntroFlags(config: RenderConfig): {
+  introDelayEnabled: boolean;
+  introDurationSeconds: number;
+  showCaptionOnIntro: boolean;
+  showCaptionOnClip: boolean;
+  hasAnyCaption: boolean;
+  captionStartSeconds: number;
+  captionEndSeconds: number | null;
+  hasCustomCaptionTiming: boolean;
+  introSoundEnabled: boolean;
+  introRiserVolume: number;
+  introHitVolume: number;
+  subtitleOffsetSeconds: number;
+} {
+  const rawIntroDuration =
+    config.introDelaySeconds !== undefined
+      ? Math.min(10, Math.max(0, Number(config.introDelaySeconds) || 0))
+      : config.introDelayEnabled === false
+        ? 0
+        : INTRO_STILL_DURATION_SECONDS;
+  const introDurationSeconds = Math.round(rawIntroDuration * 10) / 10;
+  const introDelayEnabled = introDurationSeconds > 0;
+
+  const legacyShow = config.showHookCaption !== false;
+  const showCaptionOnIntro =
+    config.showCaptionOnIntro !== undefined ? config.showCaptionOnIntro : legacyShow;
+  const showCaptionOnClip =
+    config.showCaptionOnClip !== undefined
+      ? config.showCaptionOnClip
+      : Boolean(legacyShow && config.permanentHookCaption);
+
+  const hasCustomCaptionTiming =
+    config.captionStartSeconds !== undefined || config.captionEndSeconds !== undefined;
+  const presetHasAny = (introDelayEnabled && showCaptionOnIntro) || showCaptionOnClip;
+
+  const captionStartSeconds =
+    config.captionStartSeconds !== undefined
+      ? Math.max(0, Math.round(config.captionStartSeconds * 10) / 10)
+      : introDelayEnabled && showCaptionOnIntro
+        ? 0
+        : introDurationSeconds;
+  const captionEndSeconds =
+    config.captionEndSeconds !== undefined
+      ? config.captionEndSeconds === null
+        ? null
+        : Math.max(captionStartSeconds + 0.1, Math.round(config.captionEndSeconds * 10) / 10)
+      : showCaptionOnClip
+        ? null
+        : introDurationSeconds;
+
+  const hasAnyCaption = hasCustomCaptionTiming
+    ? config.showHookCaption !== false &&
+      (captionEndSeconds === null || captionEndSeconds > captionStartSeconds)
+    : presetHasAny;
+
+  return {
+    introDelayEnabled,
+    introDurationSeconds,
+    showCaptionOnIntro,
+    showCaptionOnClip,
+    hasAnyCaption,
+    captionStartSeconds,
+    captionEndSeconds,
+    hasCustomCaptionTiming,
+    introSoundEnabled: introDelayEnabled && config.introSoundEnabled !== false,
+    introRiserVolume: Math.min(200, Math.max(0, config.introRiserVolume ?? 100)),
+    introHitVolume: Math.min(200, Math.max(0, config.introHitVolume ?? 100)),
+    subtitleOffsetSeconds: Math.min(
+      10,
+      Math.max(-10, Math.round((config.subtitleOffsetSeconds ?? 0) * 10) / 10)
+    ),
+  };
+}
+
+export function isCaptionVisibleAtTime(
+  config: RenderConfig,
+  renderTimeSeconds: number
+): boolean {
+  const flags = resolveCaptionAndIntroFlags(config);
+  if (!flags.hasAnyCaption || !config.hookText?.trim()) return false;
+  if (flags.hasCustomCaptionTiming) {
+    return (
+      renderTimeSeconds >= flags.captionStartSeconds &&
+      (flags.captionEndSeconds === null || renderTimeSeconds <= flags.captionEndSeconds)
+    );
+  }
+  if (flags.introDelayEnabled && renderTimeSeconds < flags.introDurationSeconds) {
+    return flags.showCaptionOnIntro;
+  }
+  return flags.showCaptionOnClip;
 }
 
 export function validateBuildShortPayload(config: RenderConfig): string[] {
@@ -230,10 +337,18 @@ export function validateBuildShortPayload(config: RenderConfig): string[] {
   if (duration > 0 && (duration < 5 || duration > 180)) {
     errors.push('Short clip duration must be between 5 and 180 seconds.');
   }
-  if (config.showHookCaption !== false && !config.hookText.trim()) {
-    errors.push('Opening hook caption is required for the 3.0s still intro.');
+  const captionFlags = resolveCaptionAndIntroFlags(config);
+  if (captionFlags.hasAnyCaption && !config.hookText.trim()) {
+    errors.push('Caption text is required when Caption is enabled for the intro or clip.');
   }
-  if (config.introMode === 'image' && !config.hookImagePath) {
+  if (
+    captionFlags.hasCustomCaptionTiming &&
+    captionFlags.captionEndSeconds !== null &&
+    captionFlags.captionEndSeconds <= captionFlags.captionStartSeconds
+  ) {
+    errors.push('Caption end time must be greater than start time.');
+  }
+  if (captionFlags.introDelayEnabled && config.introMode === 'image' && !config.hookImagePath) {
     errors.push('Select a custom hook image or switch to timestamp frame capture.');
   }
   if (config.bgMode === 'image' && !config.bgImagePath) {
@@ -241,6 +356,15 @@ export function validateBuildShortPayload(config: RenderConfig): string[] {
   }
   if (config.videoScale !== undefined && (config.videoScale < 50 || config.videoScale > 200)) {
     errors.push('Video scale must be between 50% and 200%.');
+  }
+  if (config.videoOffsetX !== undefined && (config.videoOffsetX < -35 || config.videoOffsetX > 35)) {
+    errors.push('Video horizontal offset must be between -35% and +35%.');
+  }
+  if (config.videoOffsetY !== undefined && (config.videoOffsetY < -35 || config.videoOffsetY > 35)) {
+    errors.push('Video vertical offset must be between -35% and +35%.');
+  }
+  if (config.introDelaySeconds !== undefined && (config.introDelaySeconds < 0 || config.introDelaySeconds > 10)) {
+    errors.push('Intro delay duration must be between 0 and 10 seconds.');
   }
   if (config.bgMode === 'solid' && !/^#[0-9A-Fa-f]{6}$/.test(config.bgColor)) {
     errors.push('Solid background color must be a valid 6-digit hex code.');
@@ -268,26 +392,67 @@ export function validateBuildShortPayload(config: RenderConfig): string[] {
 }
 
 export function buildCliPreviewCommand(projectSlug: string, config: RenderConfig): string {
+  const captionFlags = resolveCaptionAndIntroFlags(config);
+  const bgTuning = resolveBackgroundTuning(config);
   const args: string[] = [
     'python3 build_short.py',
     `--project "${projectSlug}"`,
     `--source "${config.sourcePath || 'source/video.mp4'}"`,
     `--range "${config.range}"`,
     `--quality ${config.quality}`,
-    ...(config.showHookCaption === false
+    ...(!captionFlags.introDelayEnabled
+      ? ['--no-intro-delay']
+      : captionFlags.introDurationSeconds !== INTRO_STILL_DURATION_SECONDS
+        ? [`--intro-duration ${captionFlags.introDurationSeconds}`]
+        : []),
+    ...(captionFlags.introDelayEnabled && !captionFlags.introSoundEnabled
+      ? ['--no-intro-sound']
+      : captionFlags.introDelayEnabled
+        ? [
+            ...(captionFlags.introRiserVolume !== 100
+              ? [`--intro-riser-vol ${captionFlags.introRiserVolume}`]
+              : []),
+            ...(captionFlags.introHitVolume !== 100
+              ? [`--intro-hit-vol ${captionFlags.introHitVolume}`]
+              : []),
+          ]
+        : []),
+    ...(!captionFlags.hasAnyCaption
       ? ['--no-hook-caption']
       : [
           `--hook-text "${config.hookText.replace(/"/g, '\\"')}"`,
           `--hook-pos ${config.hookPosition ?? 'center'}`,
-          ...(config.permanentHookCaption ? ['--permanent-hook-caption'] : []),
+          ...(captionFlags.hasCustomCaptionTiming
+            ? [
+                `--caption-start ${captionFlags.captionStartSeconds}`,
+                ...(captionFlags.captionEndSeconds !== null
+                  ? [`--caption-end ${captionFlags.captionEndSeconds}`]
+                  : ['--caption-on-clip']),
+              ]
+            : [
+                ...(captionFlags.introDelayEnabled && !captionFlags.showCaptionOnIntro
+                  ? ['--no-caption-on-intro']
+                  : []),
+                ...(captionFlags.showCaptionOnClip ? ['--caption-on-clip'] : []),
+                ...(captionFlags.introDelayEnabled &&
+                captionFlags.showCaptionOnIntro &&
+                captionFlags.showCaptionOnClip
+                  ? ['--permanent-hook-caption']
+                  : []),
+              ]),
         ]),
     ...(config.showSubtitles === false ? ['--no-subtitles'] : []),
+    ...(config.showSubtitles !== false && captionFlags.subtitleOffsetSeconds !== 0
+      ? [`--subtitle-offset ${captionFlags.subtitleOffsetSeconds}`]
+      : []),
   ];
 
-  if (config.introMode === 'image' && config.hookImagePath) {
-    args.push(`--hook-image "${config.hookImagePath}"`);
-  } else {
-    args.push(`--hook-at "${config.hookAt || '00:05'}"`);
+  if (captionFlags.introDelayEnabled) {
+    if (config.introMode === 'image' && config.hookImagePath) {
+      args.push(`--hook-image "${config.hookImagePath}"`);
+    } else {
+      args.push(`--hook-at "${config.hookAt || '00:05'}"`);
+    }
   }
 
   args.push(`--bg-mode ${config.bgMode}`);
@@ -296,10 +461,27 @@ export function buildCliPreviewCommand(projectSlug: string, config: RenderConfig
   } else if (config.bgMode === 'image' && config.bgImagePath) {
     args.push(`--bg-image "${config.bgImagePath}"`);
   }
+  if (config.bgMode === 'blur' && bgTuning.bgBlurStrength !== 24) {
+    args.push(`--bg-blur ${bgTuning.bgBlurStrength}`);
+  }
+  if (config.bgMode === 'blur' || config.bgMode === 'image') {
+    const defBr = config.bgMode === 'image' ? -12 : -18;
+    const defSat = config.bgMode === 'image' ? 100 : 115;
+    if (bgTuning.bgBrightness !== defBr) {
+      args.push(`--bg-brightness ${bgTuning.bgBrightness}`);
+    }
+    if (bgTuning.bgSaturation !== defSat) {
+      args.push(`--bg-saturation ${bgTuning.bgSaturation}`);
+    }
+  }
   const videoScale = config.videoScale ?? 100;
+  const videoOffsetX = config.videoOffsetX ?? 0;
   const videoOffsetY = config.videoOffsetY ?? 0;
   if (videoScale !== 100) {
     args.push(`--video-scale ${videoScale}`);
+  }
+  if (videoOffsetX !== 0) {
+    args.push(`--video-offset-x ${videoOffsetX}`);
   }
   if (videoOffsetY !== 0) {
     args.push(`--video-offset-y ${videoOffsetY}`);
@@ -333,12 +515,13 @@ export function buildCliPreviewCommand(projectSlug: string, config: RenderConfig
   }
 
   if (config.logoPath) {
-    args.push(
-      `--logo "${config.logoPath}"`,
-      `--logo-pos ${config.logoPos}`,
-      `--logo-width ${config.logoWidth}`,
-      `--logo-opacity ${config.logoOpacity}`
-    );
+    args.push(`--logo "${config.logoPath}"`);
+    if (config.logoPositionMode === 'custom') {
+      args.push(`--logo-x ${config.logoX ?? 50}`, `--logo-y ${config.logoY ?? 82}`);
+    } else {
+      args.push(`--logo-pos ${config.logoPos}`);
+    }
+    args.push(`--logo-width ${config.logoWidth}`, `--logo-opacity ${config.logoOpacity}`);
   }
 
   for (const ov of config.overlays) {

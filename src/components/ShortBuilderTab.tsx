@@ -39,6 +39,8 @@ import {
   isValidTimeRange,
   nextVersionedFilename,
   parseSrt,
+  resolveBackgroundTuning,
+  resolveCaptionAndIntroFlags,
   validateBuildShortPayload,
 } from '../utils/timecode';
 import {
@@ -236,9 +238,39 @@ export function ShortBuilderTab({
     }));
   };
 
-  const showHookCaption = config.showHookCaption !== false;
-  const permanentHookCaption = Boolean(config.permanentHookCaption);
+  const captionFlags = resolveCaptionAndIntroFlags(config);
+  const bgTuning = resolveBackgroundTuning(config);
+  const introDuration = captionFlags.introDurationSeconds;
+  const introDelayEnabled = captionFlags.introDelayEnabled;
+  const showCaptionOnIntro = captionFlags.showCaptionOnIntro;
+  const showCaptionOnClip = captionFlags.showCaptionOnClip;
+  const showHookCaption = captionFlags.hasAnyCaption;
   const showSubtitles = config.showSubtitles !== false;
+
+  const setCaptionVisibility = (nextIntro: boolean, nextClip: boolean) => {
+    const anyOn = (introDelayEnabled && nextIntro) || nextClip;
+    update({
+      showCaptionOnIntro: nextIntro,
+      showCaptionOnClip: nextClip,
+      showHookCaption: anyOn,
+      permanentHookCaption: nextClip,
+      captionStartSeconds: undefined,
+      captionEndSeconds: undefined,
+    });
+  };
+  const setIntroDuration = (nextSeconds: number) => {
+    const clamped = Math.round(Math.min(10, Math.max(0, nextSeconds)) * 10) / 10;
+    const enabled = clamped > 0;
+    const nextHasAny = captionFlags.hasCustomCaptionTiming
+      ? showHookCaption
+      : (enabled && showCaptionOnIntro) || showCaptionOnClip;
+    update({
+      introDelaySeconds: clamped,
+      introDelayEnabled: enabled,
+      showHookCaption: nextHasAny,
+      permanentHookCaption: showCaptionOnClip,
+    });
+  };
   const validRange = isValidTimeRange(config.range);
   const rangeTranscriptMatch = extractTranscriptForRange(
     project.transcript || '',
@@ -606,6 +638,130 @@ export function ShortBuilderTab({
             </div>
           ) : null}
 
+          {config.bgMode === 'blur' || config.bgMode === 'image' ? (
+            <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-zinc-300">
+                  Background Adjustments
+                </span>
+                <button
+                  type="button"
+                  data-testid="bg-tuning-reset-btn"
+                  onClick={() =>
+                    update({
+                      bgBlurStrength: 24,
+                      bgBrightness: config.bgMode === 'image' ? -12 : -18,
+                      bgSaturation: config.bgMode === 'image' ? 100 : 115,
+                    })
+                  }
+                  className="text-[10px] font-medium text-zinc-400 hover:text-zinc-200"
+                >
+                  Reset defaults
+                </button>
+              </div>
+              <div className={`grid grid-cols-1 gap-3 ${config.bgMode === 'blur' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+                {config.bgMode === 'blur' ? (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="studio-bg-blur" className="text-[11px] text-zinc-400">
+                        Blur
+                      </label>
+                      <input
+                        aria-label="Background blur radius"
+                        data-testid="bg-blur-input"
+                        type="number"
+                        min={0}
+                        max={60}
+                        step={1}
+                        value={bgTuning.bgBlurStrength}
+                        onChange={(e) =>
+                          update({
+                            bgBlurStrength: Math.min(60, Math.max(0, Number.parseInt(e.target.value || '0', 10))),
+                          })
+                        }
+                        className="w-14 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-200 tabular-nums"
+                      />
+                    </div>
+                    <input
+                      id="studio-bg-blur"
+                      type="range"
+                      min={0}
+                      max={60}
+                      step={1}
+                      value={bgTuning.bgBlurStrength}
+                      onChange={(e) => update({ bgBlurStrength: Number.parseInt(e.target.value, 10) })}
+                      className="w-full accent-amber-500"
+                    />
+                  </div>
+                ) : null}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="studio-bg-brightness" className="text-[11px] text-zinc-400">
+                      Brightness (%)
+                    </label>
+                    <input
+                      aria-label="Background brightness percent"
+                      data-testid="bg-brightness-input"
+                      type="number"
+                      min={-50}
+                      max={30}
+                      step={1}
+                      value={bgTuning.bgBrightness}
+                      onChange={(e) =>
+                        update({
+                          bgBrightness: Math.min(30, Math.max(-50, Number.parseInt(e.target.value || '0', 10))),
+                        })
+                      }
+                      className="w-14 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-200 tabular-nums"
+                    />
+                  </div>
+                  <input
+                    id="studio-bg-brightness"
+                    type="range"
+                    min={-50}
+                    max={30}
+                    step={1}
+                    value={bgTuning.bgBrightness}
+                    onChange={(e) => update({ bgBrightness: Number.parseInt(e.target.value, 10) })}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="studio-bg-saturation" className="text-[11px] text-zinc-400">
+                      Saturation (%)
+                    </label>
+                    <input
+                      aria-label="Background saturation percent"
+                      data-testid="bg-saturation-input"
+                      type="number"
+                      min={0}
+                      max={200}
+                      step={5}
+                      value={bgTuning.bgSaturation}
+                      onChange={(e) =>
+                        update({
+                          bgSaturation: Math.min(200, Math.max(0, Number.parseInt(e.target.value || '0', 10))),
+                        })
+                      }
+                      className="w-14 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-200 tabular-nums"
+                    />
+                  </div>
+                  <input
+                    id="studio-bg-saturation"
+                    type="range"
+                    min={0}
+                    max={200}
+                    step={5}
+                    value={bgTuning.bgSaturation}
+                    onChange={(e) => update({ bgSaturation: Number.parseInt(e.target.value, 10) })}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -613,14 +769,16 @@ export function ShortBuilderTab({
                   Video Size & Position in Frame
                 </div>
                 <div className="text-[11px] text-zinc-500">
-                  Applies to both the 0–3s intro and the full video over your 9:16 background.
+                  Freely scale and position horizontally & vertically over your 9:16 background.
                 </div>
               </div>
-              {(config.videoScale ?? 100) !== 100 || (config.videoOffsetY ?? 0) !== 0 ? (
+              {(config.videoScale ?? 100) !== 100 ||
+              (config.videoOffsetX ?? 0) !== 0 ||
+              (config.videoOffsetY ?? 0) !== 0 ? (
                 <button
                   type="button"
                   data-testid="video-frame-reset-btn"
-                  onClick={() => update({ videoScale: 100, videoOffsetY: 0 })}
+                  onClick={() => update({ videoScale: 100, videoOffsetX: 0, videoOffsetY: 0 })}
                   className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800"
                 >
                   Reset Frame
@@ -628,21 +786,35 @@ export function ShortBuilderTab({
               ) : null}
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor="studio-video-scale"
                     className="text-[11px] font-medium text-zinc-300"
                   >
-                    Video Scale
+                    Scale (%)
                   </label>
-                  <span
-                    data-testid="video-scale-value"
-                    className="font-mono text-[11px] text-amber-400 tabular-nums"
-                  >
-                    {config.videoScale ?? 100}%
-                  </span>
+                  <div className="flex items-center gap-1">
+                    <input
+                      aria-label="Video scale percent"
+                      data-testid="video-scale-input"
+                      type="number"
+                      min={50}
+                      max={200}
+                      step={1}
+                      value={config.videoScale ?? 100}
+                      onChange={(e) =>
+                        update({
+                          videoScale: Math.min(200, Math.max(50, Number.parseInt(e.target.value || '100', 10))),
+                        })
+                      }
+                      className="w-14 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-amber-400 tabular-nums"
+                    />
+                    <span data-testid="video-scale-value" className="sr-only">
+                      {config.videoScale ?? 100}%
+                    </span>
+                  </div>
                 </div>
                 <input
                   id="studio-video-scale"
@@ -650,7 +822,7 @@ export function ShortBuilderTab({
                   type="range"
                   min={50}
                   max={200}
-                  step={5}
+                  step={1}
                   value={config.videoScale ?? 100}
                   onChange={(e) =>
                     update({ videoScale: Number.parseInt(e.target.value, 10) })
@@ -664,7 +836,7 @@ export function ShortBuilderTab({
                       type="button"
                       data-testid={`video-scale-preset-${preset}`}
                       onClick={() => update({ videoScale: preset })}
-                      className={`rounded border px-2 py-0.5 font-mono text-[10px] tabular-nums transition-colors ${
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] tabular-nums transition-colors ${
                         (config.videoScale ?? 100) === preset
                           ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
                           : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100'
@@ -679,15 +851,71 @@ export function ShortBuilderTab({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <label
+                    htmlFor="studio-video-offset-x"
+                    className="text-[11px] font-medium text-zinc-300"
+                  >
+                    Horizontal X (%)
+                  </label>
+                  <input
+                    aria-label="Video horizontal offset percent"
+                    data-testid="video-offset-x-input"
+                    type="number"
+                    min={-35}
+                    max={35}
+                    step={1}
+                    value={config.videoOffsetX ?? 0}
+                    onChange={(e) =>
+                      update({
+                        videoOffsetX: Math.min(35, Math.max(-35, Number.parseInt(e.target.value || '0', 10))),
+                      })
+                    }
+                    className="w-14 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-200 tabular-nums"
+                  />
+                </div>
+                <input
+                  id="studio-video-offset-x"
+                  data-testid="video-offset-x-slider"
+                  type="range"
+                  min={-35}
+                  max={35}
+                  step={1}
+                  value={config.videoOffsetX ?? 0}
+                  onChange={(e) =>
+                    update({ videoOffsetX: Number.parseInt(e.target.value, 10) })
+                  }
+                  className="w-full accent-amber-500"
+                />
+                <div className="flex justify-between font-mono text-[10px] text-zinc-500">
+                  <span>Left</span>
+                  <span>Center</span>
+                  <span>Right</span>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
                     htmlFor="studio-video-offset-y"
                     className="text-[11px] font-medium text-zinc-300"
                   >
-                    Vertical Position
+                    Vertical Y (%)
                   </label>
-                  <span
-                    data-testid="video-offset-y-value"
-                    className="font-mono text-[11px] text-zinc-300 tabular-nums"
-                  >
+                  <input
+                    aria-label="Video vertical offset percent"
+                    data-testid="video-offset-y-input"
+                    type="number"
+                    min={-35}
+                    max={35}
+                    step={1}
+                    value={config.videoOffsetY ?? 0}
+                    onChange={(e) =>
+                      update({
+                        videoOffsetY: Math.min(35, Math.max(-35, Number.parseInt(e.target.value || '0', 10))),
+                      })
+                    }
+                    className="w-14 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-200 tabular-nums"
+                  />
+                  <span data-testid="video-offset-y-value" className="sr-only">
                     {(config.videoOffsetY ?? 0) > 0
                       ? `+${config.videoOffsetY ?? 0}%`
                       : `${config.videoOffsetY ?? 0}%`}
@@ -726,7 +954,7 @@ export function ShortBuilderTab({
                 Caption & Subtitles
               </h3>
               <p className="text-xs text-zinc-400">
-                Toggle, style, and keep the caption visible for either the 0–3s intro or the full video.
+                Toggle start delay and choose whether the caption appears on the intro, the clip, or both.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -735,7 +963,15 @@ export function ShortBuilderTab({
                 role="switch"
                 aria-checked={showHookCaption}
                 data-testid="toggle-hook-caption"
-                onClick={() => update({ showHookCaption: !showHookCaption })}
+                onClick={() => {
+                  if (showHookCaption) {
+                    setCaptionVisibility(false, false);
+                  } else if (introDelayEnabled) {
+                    setCaptionVisibility(true, false);
+                  } else {
+                    setCaptionVisibility(false, true);
+                  }
+                }}
                 className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   showHookCaption
                     ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
@@ -763,6 +999,168 @@ export function ShortBuilderTab({
             </div>
           </div>
 
+          {/* Start Delay (fully customizable duration + intro SFX mixing) */}
+          <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium text-zinc-200">
+                  Start Delay (Still-Image Intro)
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  {introDelayEnabled
+                    ? `Prepends a ${introDuration.toFixed(1)}s still frame before the clip starts.`
+                    : 'Starts the video, audio, and subtitles immediately at 0:00.'}
+                </div>
+              </div>
+              <div
+                role="group"
+                aria-label="Start delay presets"
+                className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 shrink-0"
+              >
+                {[
+                  { val: 0, label: '0s', testId: 'intro-delay-none' },
+                  { val: 1.5, label: '1.5s', testId: 'intro-delay-1-5s' },
+                  { val: 3, label: '3s', testId: 'intro-delay-3s' },
+                  { val: 5, label: '5s', testId: 'intro-delay-5s' },
+                ].map((preset) => {
+                  const active = Math.abs(introDuration - preset.val) < 0.05;
+                  return (
+                    <button
+                      key={preset.val}
+                      type="button"
+                      data-testid={preset.testId}
+                      aria-pressed={active}
+                      onClick={() => setIntroDuration(preset.val)}
+                      className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-amber-500 text-zinc-950 font-semibold'
+                          : 'text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <label htmlFor="studio-intro-duration" className="text-[11px] text-zinc-400 whitespace-nowrap shrink-0">
+                Duration (s)
+              </label>
+              <input
+                id="studio-intro-duration"
+                data-testid="intro-duration-slider"
+                type="range"
+                min={0}
+                max={10}
+                step={0.1}
+                value={introDuration}
+                onChange={(e) => setIntroDuration(Number.parseFloat(e.target.value))}
+                className="w-full accent-amber-500"
+              />
+              <input
+                aria-label="Intro duration seconds"
+                data-testid="intro-duration-input"
+                type="number"
+                min={0}
+                max={10}
+                step={0.1}
+                value={introDuration}
+                onChange={(e) => setIntroDuration(Number.parseFloat(e.target.value || '0'))}
+                className="w-16 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-right font-mono text-[11px] text-amber-400 tabular-nums shrink-0"
+              />
+            </div>
+
+            {introDelayEnabled ? (
+              <div className="pt-2 border-t border-zinc-800/70 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-zinc-300">
+                    Intro Sound Effects
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={captionFlags.introSoundEnabled}
+                    data-testid="toggle-intro-sound"
+                    onClick={() => update({ introSoundEnabled: !captionFlags.introSoundEnabled })}
+                    className={`rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      captionFlags.introSoundEnabled
+                        ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    SFX {captionFlags.introSoundEnabled ? 'On' : 'Muted'}
+                  </button>
+                </div>
+                {captionFlags.introSoundEnabled ? (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                        <label htmlFor="studio-intro-riser-vol">Riser Vol (%)</label>
+                        <input
+                          aria-label="Intro riser volume percent"
+                          data-testid="intro-riser-vol-input"
+                          type="number"
+                          min={0}
+                          max={200}
+                          step={5}
+                          value={captionFlags.introRiserVolume}
+                          onChange={(e) =>
+                            update({
+                              introRiserVolume: Math.min(200, Math.max(0, Number.parseInt(e.target.value || '0', 10))),
+                            })
+                          }
+                          className="w-14 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-200 tabular-nums"
+                        />
+                      </div>
+                      <input
+                        id="studio-intro-riser-vol"
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={5}
+                        value={captionFlags.introRiserVolume}
+                        onChange={(e) => update({ introRiserVolume: Number.parseInt(e.target.value, 10) })}
+                        className="w-full accent-amber-500"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                        <label htmlFor="studio-intro-hit-vol">Bass Hit Vol (%)</label>
+                        <input
+                          aria-label="Intro bass hit volume percent"
+                          data-testid="intro-hit-vol-input"
+                          type="number"
+                          min={0}
+                          max={200}
+                          step={5}
+                          value={captionFlags.introHitVolume}
+                          onChange={(e) =>
+                            update({
+                              introHitVolume: Math.min(200, Math.max(0, Number.parseInt(e.target.value || '0', 10))),
+                            })
+                          }
+                          className="w-14 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-200 tabular-nums"
+                        />
+                      </div>
+                      <input
+                        id="studio-intro-hit-vol"
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={5}
+                        value={captionFlags.introHitVolume}
+                        onChange={(e) => update({ introHitVolume: Number.parseInt(e.target.value, 10) })}
+                        className="w-full accent-amber-500"
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
           <div
             role="tablist"
             aria-label="Text layer editor"
@@ -780,7 +1178,17 @@ export function ShortBuilderTab({
                   : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
-              Caption ({permanentHookCaption ? 'Full Video' : '0–3s Hook'}){showHookCaption ? '' : ' · Off'}
+              Caption (
+              {!showHookCaption
+                ? 'Off'
+                : captionFlags.hasCustomCaptionTiming
+                  ? `${captionFlags.captionStartSeconds}s–${captionFlags.captionEndSeconds ?? 'End'}`
+                  : introDelayEnabled && showCaptionOnIntro && showCaptionOnClip
+                    ? 'Intro + Clip'
+                    : introDelayEnabled && showCaptionOnIntro
+                      ? 'Intro Only'
+                      : 'Clip Only'}
+              )
             </button>
             <button
               type="button"
@@ -794,103 +1202,218 @@ export function ShortBuilderTab({
                   : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
-              Subtitles (3s+ Dialogue){showSubtitles ? '' : ' · Off'}
+              Subtitles ({introDelayEnabled ? `${introDuration}s+` : '0:00+'} Dialogue){showSubtitles ? '' : ' · Off'}
             </button>
           </div>
 
           {activeTextTab === 'caption' ? (
             <div className="space-y-4" role="tabpanel" aria-label="Caption Settings">
+              <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">
+                      Caption Display Timing
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      {!showHookCaption
+                        ? 'Hidden for the entire video.'
+                        : captionFlags.hasCustomCaptionTiming
+                          ? `Custom window: ${captionFlags.captionStartSeconds}s → ${captionFlags.captionEndSeconds !== null ? `${captionFlags.captionEndSeconds}s` : 'end of video'}.`
+                          : !introDelayEnabled
+                            ? 'Displayed on the clip from 0:00 to the end.'
+                            : showCaptionOnIntro && showCaptionOnClip
+                              ? `Shows on both the 0–${introDuration}s intro and the main clip.`
+                              : showCaptionOnIntro
+                                ? `Shows only during the 0–${introDuration}s intro.`
+                                : `Hidden during the intro, appears at ${introDuration}s on the clip.`}
+                    </div>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Caption quick presets"
+                    className="inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={introDelayEnabled && showCaptionOnIntro && !captionFlags.hasCustomCaptionTiming}
+                      disabled={!introDelayEnabled}
+                      data-testid="toggle-caption-intro"
+                      onClick={() => setCaptionVisibility(!showCaptionOnIntro, showCaptionOnClip)}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                        introDelayEnabled && showCaptionOnIntro && !captionFlags.hasCustomCaptionTiming
+                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      Intro (0–{introDuration}s) {introDelayEnabled && showCaptionOnIntro && !captionFlags.hasCustomCaptionTiming ? 'On' : 'Off'}
+                    </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={showCaptionOnClip && !captionFlags.hasCustomCaptionTiming}
+                      data-testid="toggle-caption-clip"
+                      onClick={() => setCaptionVisibility(showCaptionOnIntro, !showCaptionOnClip)}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        showCaptionOnClip && !captionFlags.hasCustomCaptionTiming
+                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      Clip {showCaptionOnClip && !captionFlags.hasCustomCaptionTiming ? 'On' : 'Off'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-zinc-800/70 grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
+                  <div className="sm:col-span-4 space-y-1">
+                    <label htmlFor="studio-caption-start" className="block text-[11px] text-zinc-400">
+                      Start (seconds)
+                    </label>
+                    <input
+                      id="studio-caption-start"
+                      data-testid="caption-start-input"
+                      type="number"
+                      min={0}
+                      step={0.1}
+                      value={captionFlags.captionStartSeconds}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number.parseFloat(e.target.value || '0'));
+                        update({
+                          showHookCaption: true,
+                          captionStartSeconds: val,
+                          captionEndSeconds:
+                            captionFlags.captionEndSeconds !== null && captionFlags.captionEndSeconds <= val
+                              ? Math.round((val + 1) * 10) / 10
+                              : captionFlags.captionEndSeconds,
+                        });
+                      }}
+                      className="w-full rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-xs text-zinc-100 tabular-nums focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="sm:col-span-4 space-y-1">
+                    <label htmlFor="studio-caption-end" className="block text-[11px] text-zinc-400">
+                      End (seconds)
+                    </label>
+                    <input
+                      id="studio-caption-end"
+                      data-testid="caption-end-input"
+                      type="number"
+                      min={0.1}
+                      step={0.1}
+                      disabled={captionFlags.captionEndSeconds === null}
+                      placeholder="End of video"
+                      value={captionFlags.captionEndSeconds ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (!raw) {
+                          update({ showHookCaption: true, captionEndSeconds: null });
+                          return;
+                        }
+                        const val = Math.max(
+                          captionFlags.captionStartSeconds + 0.1,
+                          Number.parseFloat(raw)
+                        );
+                        update({
+                          showHookCaption: true,
+                          captionStartSeconds: captionFlags.captionStartSeconds,
+                          captionEndSeconds: val,
+                        });
+                      }}
+                      className="w-full rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-xs text-zinc-100 tabular-nums disabled:opacity-40 focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="sm:col-span-4 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="caption-end-full-btn"
+                      aria-pressed={captionFlags.captionEndSeconds === null}
+                      onClick={() =>
+                        update({
+                          showHookCaption: true,
+                          captionStartSeconds: captionFlags.captionStartSeconds,
+                          captionEndSeconds:
+                            captionFlags.captionEndSeconds === null
+                              ? Math.max(captionFlags.captionStartSeconds + 3, introDuration || 3)
+                              : null,
+                        })
+                      }
+                      className={`flex-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        captionFlags.captionEndSeconds === null
+                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {captionFlags.captionEndSeconds === null ? 'Hold to End' : 'Set End'}
+                    </button>
+                    {captionFlags.hasCustomCaptionTiming ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          update({ captionStartSeconds: undefined, captionEndSeconds: undefined })
+                        }
+                        className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-100 whitespace-nowrap"
+                      >
+                        Reset
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+
               {!showHookCaption ? (
                 <p
                   data-testid="hook-caption-off-notice"
                   className="rounded-md border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-400"
                 >
-                  Opening caption is turned off and will be omitted from the video and thumbnail.
+                  Caption is turned off and will be omitted from the video and thumbnail.
                 </p>
-              ) : (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5">
-                  <div>
-                    <div className="text-xs font-medium text-zinc-200">
-                      Caption Duration
-                    </div>
-                    <div className="text-[11px] text-zinc-500">
-                      {permanentHookCaption
-                        ? 'Stays on screen for the entire video instead of hiding after 3s.'
-                        : 'Shows only during the 0–3s still intro, then disappears.'}
-                    </div>
-                  </div>
-                  <div
-                    role="group"
-                    aria-label="Caption duration"
-                    className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 shrink-0"
-                  >
-                    <button
-                      type="button"
-                      data-testid="caption-duration-intro"
-                      aria-pressed={!permanentHookCaption}
-                      onClick={() => update({ permanentHookCaption: false })}
-                      className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                        !permanentHookCaption
-                          ? 'bg-zinc-100 text-zinc-950'
-                          : 'text-zinc-400 hover:text-zinc-100'
-                      }`}
-                    >
-                      0–3s Intro
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="caption-duration-permanent"
-                      aria-pressed={permanentHookCaption}
-                      onClick={() => update({ permanentHookCaption: true })}
-                      className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                        permanentHookCaption
-                          ? 'bg-amber-500 text-zinc-950 font-semibold'
-                          : 'text-zinc-400 hover:text-zinc-100'
-                      }`}
-                    >
-                      Permanent
-                    </button>
-                  </div>
-                </div>
-              )}
+              ) : null}
+
               <div className="space-y-3 rounded-md border border-zinc-800/80 bg-zinc-950/60 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-zinc-300">
-                    Still-Image Intro Source
-                  </span>
-                  <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => update({ introMode: 'timestamp' })}
-                      className={`rounded px-2.5 py-1 text-[11px] font-medium ${
-                        config.introMode === 'timestamp'
-                          ? 'bg-zinc-100 text-zinc-950'
-                          : 'text-zinc-400 hover:text-zinc-100'
-                      }`}
-                    >
-                      Frame Timestamp
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => update({ introMode: 'image' })}
-                      className={`rounded px-2.5 py-1 text-[11px] font-medium ${
-                        config.introMode === 'image'
-                          ? 'bg-zinc-100 text-zinc-950'
-                          : 'text-zinc-400 hover:text-zinc-100'
-                      }`}
-                    >
-                      Custom Hook Image
-                    </button>
+                {introDelayEnabled ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-zinc-300">
+                      Still-Image Intro Source
+                    </span>
+                    <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => update({ introMode: 'timestamp' })}
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium ${
+                          config.introMode === 'timestamp'
+                            ? 'bg-zinc-100 text-zinc-950'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                      >
+                        Frame Timestamp
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => update({ introMode: 'image' })}
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium ${
+                          config.introMode === 'image'
+                            ? 'bg-zinc-100 text-zinc-950'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                      >
+                        Custom Hook Image
+                      </button>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <p className="text-[11px] text-zinc-400">
+                    Start delay is off — video, audio, and subtitles start immediately at 0:00 with no still intro or sound riser.
+                  </p>
+                )}
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-                  <div className="sm:col-span-7">
+                  <div className={introDelayEnabled ? 'sm:col-span-7' : 'sm:col-span-12'}>
                     <label
                       htmlFor="studio-hook-text"
                       className="block text-xs font-medium text-zinc-300 mb-1.5"
                     >
-                      Opening Caption Text (3–8 words)
+                      {introDelayEnabled ? 'Caption Text (3–8 words)' : 'Clip Caption Text (3–8 words)'}
                     </label>
                     <input
                       id="studio-hook-text"
@@ -902,7 +1425,7 @@ export function ShortBuilderTab({
                     />
                   </div>
 
-                  {config.introMode === 'timestamp' ? (
+                  {!introDelayEnabled ? null : config.introMode === 'timestamp' ? (
                     <div className="sm:col-span-5">
                       <label
                         htmlFor="studio-hook-at"
@@ -1035,6 +1558,60 @@ export function ShortBuilderTab({
                 </div>
               ) : null}
 
+              <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="studio-subtitle-offset" className="text-xs font-medium text-zinc-300">
+                    Subtitle Timing Offset (seconds)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      aria-label="Subtitle timing offset seconds"
+                      data-testid="subtitle-offset-input"
+                      type="number"
+                      min={-10}
+                      max={10}
+                      step={0.1}
+                      value={captionFlags.subtitleOffsetSeconds}
+                      onChange={(e) =>
+                        update({
+                          subtitleOffsetSeconds: Math.min(
+                            10,
+                            Math.max(-10, Number.parseFloat(e.target.value || '0'))
+                          ),
+                        })
+                      }
+                      className="w-16 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-amber-400 tabular-nums"
+                    />
+                    {captionFlags.subtitleOffsetSeconds !== 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => update({ subtitleOffsetSeconds: 0 })}
+                        className="text-[10px] text-zinc-400 hover:text-zinc-200"
+                      >
+                        Reset
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+                <input
+                  id="studio-subtitle-offset"
+                  type="range"
+                  min={-10}
+                  max={10}
+                  step={0.1}
+                  value={captionFlags.subtitleOffsetSeconds}
+                  onChange={(e) =>
+                    update({ subtitleOffsetSeconds: Number.parseFloat(e.target.value) })
+                  }
+                  className="w-full accent-amber-500"
+                />
+                <div className="flex justify-between font-mono text-[10px] text-zinc-500">
+                  <span>Earlier (−10s)</span>
+                  <span>In Sync (0s)</span>
+                  <span>Later (+10s)</span>
+                </div>
+              </div>
+
               <TextStyleEditor
                 idPrefix="sub"
                 value={resolvedSubStyle}
@@ -1120,16 +1697,27 @@ export function ShortBuilderTab({
               </div>
 
               <div>
-                <div className="flex justify-between text-xs text-zinc-400 mb-1">
-                  <label htmlFor="studio-logo-width">Width</label>
-                  <span className="font-mono tabular-nums">{config.logoWidth}px</span>
+                <div className="flex items-center justify-between text-xs text-zinc-400 mb-1">
+                  <label htmlFor="studio-logo-width">Width (px)</label>
+                  <input
+                    aria-label="Logo width pixels"
+                    type="number"
+                    min={60}
+                    max={640}
+                    step={5}
+                    value={config.logoWidth}
+                    onChange={(e) =>
+                      update({ logoWidth: Math.min(640, Math.max(60, Number.parseInt(e.target.value || '260', 10))) })
+                    }
+                    className="w-16 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-200 tabular-nums"
+                  />
                 </div>
                 <input
                   id="studio-logo-width"
                   type="range"
-                  min={100}
-                  max={480}
-                  step={10}
+                  min={60}
+                  max={640}
+                  step={5}
                   value={config.logoWidth}
                   onChange={(e) =>
                     update({ logoWidth: Number.parseInt(e.target.value, 10) })
@@ -1139,16 +1727,25 @@ export function ShortBuilderTab({
               </div>
 
               <div>
-                <div className="flex justify-between text-xs text-zinc-400 mb-1">
+                <div className="flex items-center justify-between text-xs text-zinc-400 mb-1">
                   <label htmlFor="studio-logo-opacity">Opacity</label>
-                  <span className="font-mono tabular-nums">
-                    {config.logoOpacity.toFixed(2)}
-                  </span>
+                  <input
+                    aria-label="Logo opacity"
+                    type="number"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={config.logoOpacity}
+                    onChange={(e) =>
+                      update({ logoOpacity: Math.min(1, Math.max(0.1, Number.parseFloat(e.target.value || '0.95'))) })
+                    }
+                    className="w-16 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-200 tabular-nums"
+                  />
                 </div>
                 <input
                   id="studio-logo-opacity"
                   type="range"
-                  min={0.2}
+                  min={0.1}
                   max={1}
                   step={0.05}
                   value={config.logoOpacity}
@@ -1160,50 +1757,145 @@ export function ShortBuilderTab({
               </div>
             </div>
 
-            <div className="sm:col-span-6">
-              <span className="block text-xs font-medium text-zinc-300 mb-1.5">
-                Logo Position Grid
-              </span>
-              <div className="space-y-1.5 rounded-md border border-zinc-800 bg-zinc-950 p-2">
-                <div className="grid grid-cols-3 gap-1.5">
-                  {LOGO_POSITIONS.slice(0, 3).map((pos) => {
-                    const active = config.logoPos === pos.id;
-                    return (
-                      <button
-                        key={pos.id}
-                        type="button"
-                        onClick={() => update({ logoPos: pos.id })}
-                        className={`rounded px-2 py-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          active
-                            ? 'bg-amber-500 text-zinc-950 font-semibold'
-                            : 'bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-                        }`}
-                      >
-                        {pos.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {LOGO_POSITIONS.slice(3).map((pos) => {
-                    const active = config.logoPos === pos.id;
-                    return (
-                      <button
-                        key={pos.id}
-                        type="button"
-                        onClick={() => update({ logoPos: pos.id })}
-                        className={`rounded px-2 py-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          active
-                            ? 'bg-amber-500 text-zinc-950 font-semibold'
-                            : 'bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-                        }`}
-                      >
-                        {pos.label}
-                      </button>
-                    );
-                  })}
+            <div className="sm:col-span-6 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-zinc-300">
+                  Logo Placement
+                </span>
+                <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => update({ logoPositionMode: 'preset' })}
+                    className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                      config.logoPositionMode !== 'custom'
+                        ? 'bg-zinc-100 text-zinc-950'
+                        : 'text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    Presets
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="logo-pos-mode-custom"
+                    onClick={() =>
+                      update({
+                        logoPositionMode: 'custom',
+                        logoX: config.logoX ?? 50,
+                        logoY: config.logoY ?? 82,
+                      })
+                    }
+                    className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                      config.logoPositionMode === 'custom'
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
+                        : 'text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    Custom X/Y
+                  </button>
                 </div>
               </div>
+
+              {config.logoPositionMode === 'custom' ? (
+                <div className="rounded-md border border-zinc-800 bg-zinc-950 p-3 space-y-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                      <label htmlFor="studio-logo-x">Horizontal X (%)</label>
+                      <input
+                        aria-label="Logo X percent"
+                        data-testid="logo-x-input"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={config.logoX ?? 50}
+                        onChange={(e) =>
+                          update({ logoX: Math.min(100, Math.max(0, Number.parseInt(e.target.value || '50', 10))) })
+                        }
+                        className="w-14 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-100 tabular-nums"
+                      />
+                    </div>
+                    <input
+                      id="studio-logo-x"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={config.logoX ?? 50}
+                      onChange={(e) => update({ logoX: Number.parseInt(e.target.value, 10) })}
+                      className="w-full accent-amber-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                      <label htmlFor="studio-logo-y">Vertical Y (%)</label>
+                      <input
+                        aria-label="Logo Y percent"
+                        data-testid="logo-y-input"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={config.logoY ?? 82}
+                        onChange={(e) =>
+                          update({ logoY: Math.min(100, Math.max(0, Number.parseInt(e.target.value || '82', 10))) })
+                        }
+                        className="w-14 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-right font-mono text-[11px] text-zinc-100 tabular-nums"
+                      />
+                    </div>
+                    <input
+                      id="studio-logo-y"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={config.logoY ?? 82}
+                      onChange={(e) => update({ logoY: Number.parseInt(e.target.value, 10) })}
+                      className="w-full accent-amber-500"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5 rounded-md border border-zinc-800 bg-zinc-950 p-2">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {LOGO_POSITIONS.slice(0, 3).map((pos) => {
+                      const active = config.logoPos === pos.id;
+                      return (
+                        <button
+                          key={pos.id}
+                          type="button"
+                          onClick={() => update({ logoPos: pos.id, logoPositionMode: 'preset' })}
+                          className={`rounded px-2 py-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            active
+                              ? 'bg-amber-500 text-zinc-950 font-semibold'
+                              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                          }`}
+                        >
+                          {pos.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {LOGO_POSITIONS.slice(3).map((pos) => {
+                      const active = config.logoPos === pos.id;
+                      return (
+                        <button
+                          key={pos.id}
+                          type="button"
+                          onClick={() => update({ logoPos: pos.id, logoPositionMode: 'preset' })}
+                          className={`rounded px-2 py-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            active
+                              ? 'bg-amber-500 text-zinc-950 font-semibold'
+                              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                          }`}
+                        >
+                          {pos.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

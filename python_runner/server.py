@@ -388,7 +388,11 @@ def default_render_config(source: dict[str, Any] | None) -> dict[str, Any]:
         "bgMode": "blur",
         "bgColor": "#0B0F19",
         "videoScale": 100,
+        "videoOffsetX": 0,
         "videoOffsetY": 0,
+        "bgBlurStrength": 24,
+        "bgBrightness": -18,
+        "bgSaturation": 115,
         "font": "Helvetica Neue",
         "fontSize": 64,
         "captionMarginTop": 120,
@@ -407,10 +411,21 @@ def default_render_config(source: dict[str, Any] | None) -> dict[str, Any]:
         "hookPosition": "top",
         "showHookCaption": True,
         "permanentHookCaption": False,
+        "showCaptionOnIntro": True,
+        "showCaptionOnClip": False,
+        "introDelayEnabled": True,
+        "introDelaySeconds": 3.0,
+        "introSoundEnabled": True,
+        "introRiserVolume": 100,
+        "introHitVolume": 100,
         "showSubtitles": True,
+        "subtitleOffsetSeconds": 0.0,
         "srtRange": "",
         "srtContent": "",
         "logoPos": "bottom-center",
+        "logoPositionMode": "preset",
+        "logoX": 50,
+        "logoY": 82,
         "logoWidth": 260,
         "logoOpacity": 0.95,
         "overlays": [],
@@ -808,7 +823,11 @@ class RenderConfigReq(BaseModel):
     bgImageAssetId: str | None = None
     bgImagePath: str | None = None
     videoScale: float = 100.0
+    videoOffsetX: float = 0.0
     videoOffsetY: float = 0.0
+    bgBlurStrength: int = 24
+    bgBrightness: float | None = None
+    bgSaturation: float | None = None
     font: str = "Helvetica Neue"
     fontSize: int = 64
     captionMarginTop: int = 120
@@ -828,12 +847,25 @@ class RenderConfigReq(BaseModel):
     hookStyle: dict[str, Any] | None = None
     showHookCaption: bool = True
     permanentHookCaption: bool = False
+    showCaptionOnIntro: bool | None = None
+    showCaptionOnClip: bool | None = None
+    captionStartSeconds: float | None = None
+    captionEndSeconds: float | None = None
+    introDelayEnabled: bool = True
+    introDelaySeconds: float | None = None
+    introSoundEnabled: bool = True
+    introRiserVolume: float = 100.0
+    introHitVolume: float = 100.0
     showSubtitles: bool = True
+    subtitleOffsetSeconds: float = 0.0
     srtRange: str | None = None
     srtContent: str = ""
     logoAssetId: str | None = None
     logoPath: str | None = None
     logoPos: Literal["top-left", "top-center", "top-right", "bottom-left", "bottom-center"] = "bottom-center"
+    logoPositionMode: Literal["preset", "custom"] = "preset"
+    logoX: float | None = None
+    logoY: float | None = None
     logoWidth: int = 260
     logoOpacity: float = 0.95
     overlays: list[TimedOverlayReq] = []
@@ -1836,8 +1868,12 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
         req.bgColor,
         "--video-scale",
         str(req.videoScale),
+        "--video-offset-x",
+        str(req.videoOffsetX),
         "--video-offset-y",
         str(req.videoOffsetY),
+        "--bg-blur",
+        str(req.bgBlurStrength),
         "--font",
         req.font,
         "--font-size",
@@ -1878,25 +1914,86 @@ def start_render(project_id: str, req: RenderConfigReq) -> dict[str, Any]:
         str(req.bgmDb),
     ]
 
+    if req.bgBrightness is not None:
+        cmd.extend(["--bg-brightness", str(req.bgBrightness)])
+    if req.bgSaturation is not None:
+        cmd.extend(["--bg-saturation", str(req.bgSaturation)])
+    if req.logoPositionMode == "custom" and req.logoX is not None and req.logoY is not None:
+        cmd.extend(["--logo-x", str(req.logoX), "--logo-y", str(req.logoY)])
     if req.fontItalic:
         cmd.append("--italic")
-    if not req.showHookCaption:
+
+    eff_intro_duration = (
+        max(0.0, min(10.0, float(req.introDelaySeconds)))
+        if req.introDelaySeconds is not None
+        else (3.0 if req.introDelayEnabled else 0.0)
+    )
+    eff_intro_enabled = eff_intro_duration > 0.0
+    eff_cap_intro = (
+        req.showCaptionOnIntro
+        if req.showCaptionOnIntro is not None
+        else req.showHookCaption
+    )
+    eff_cap_clip = (
+        req.showCaptionOnClip
+        if req.showCaptionOnClip is not None
+        else bool(req.showHookCaption and req.permanentHookCaption)
+    )
+    has_custom_window = req.captionStartSeconds is not None or req.captionEndSeconds is not None
+    has_any_cap = (
+        (
+            req.showHookCaption
+            and (
+                req.captionEndSeconds is None
+                or req.captionEndSeconds > (req.captionStartSeconds or 0.0)
+            )
+        )
+        if has_custom_window
+        else ((eff_intro_enabled and eff_cap_intro) or eff_cap_clip)
+    )
+
+    if not eff_intro_enabled:
+        cmd.append("--no-intro-delay")
+    else:
+        cmd.extend(["--intro-duration", str(eff_intro_duration)])
+        if not req.introSoundEnabled:
+            cmd.append("--no-intro-sound")
+        else:
+            cmd.extend([
+                "--intro-riser-vol", str(req.introRiserVolume),
+                "--intro-hit-vol", str(req.introHitVolume),
+            ])
+    if not has_any_cap:
         cmd.append("--no-hook-caption")
     else:
         if req.hookText:
             cmd.extend(["--hook-text", req.hookText])
-        if req.permanentHookCaption:
-            cmd.append("--permanent-hook-caption")
+        if has_custom_window:
+            cmd.extend(["--caption-start", str(req.captionStartSeconds or 0.0)])
+            if req.captionEndSeconds is not None:
+                cmd.extend(["--caption-end", str(req.captionEndSeconds)])
+            else:
+                cmd.append("--caption-on-clip")
+        else:
+            if eff_intro_enabled and not eff_cap_intro:
+                cmd.append("--no-caption-on-intro")
+            if eff_cap_clip:
+                cmd.append("--caption-on-clip")
+            if eff_intro_enabled and eff_cap_intro and eff_cap_clip:
+                cmd.append("--permanent-hook-caption")
     if not req.showSubtitles:
         cmd.append("--no-subtitles")
+    elif req.subtitleOffsetSeconds != 0:
+        cmd.extend(["--subtitle-offset", str(req.subtitleOffsetSeconds)])
     if req.hookStyle:
         cmd.extend(["--hook-style-json", json.dumps(req.hookStyle)])
-    if req.introMode == "image":
-        hook_img = resolve_asset_file(pdir, req.hookImagePath or req.hookImageAssetId)
-        if hook_img:
-            cmd.extend(["--hook-image", str(hook_img)])
-    elif hook_at:
-        cmd.extend(["--hook-at", hook_at])
+    if eff_intro_enabled:
+        if req.introMode == "image":
+            hook_img = resolve_asset_file(pdir, req.hookImagePath or req.hookImageAssetId)
+            if hook_img:
+                cmd.extend(["--hook-image", str(hook_img)])
+        elif hook_at:
+            cmd.extend(["--hook-at", hook_at])
 
     if req.thumbnailPath:
         candidate_thumb = (pdir / req.thumbnailPath).resolve()

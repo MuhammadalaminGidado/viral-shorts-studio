@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Bookmark,
   Heart,
@@ -17,10 +17,12 @@ import {
   type ResolvedTextStyle,
 } from '../utils/captionStyle';
 import {
-  INTRO_STILL_DURATION_SECONDS,
   getActiveCueAtRenderTime,
+  isCaptionVisibleAtTime,
   parseRangeToDuration,
   parseSrt,
+  resolveBackgroundTuning,
+  resolveCaptionAndIntroFlags,
 } from '../utils/timecode';
 import { MediaFallbackImage } from './MediaFallbackImage';
 
@@ -88,40 +90,55 @@ export function PhonePreview({
   isThumbnailLoading = false,
   thumbnailLoadingLabel,
 }: PhonePreviewProps) {
+  const captionFlags = resolveCaptionAndIntroFlags(config);
+  const bgTuning = resolveBackgroundTuning(config);
+  const introDuration = captionFlags.introDurationSeconds;
+  const introDelayEnabled = captionFlags.introDelayEnabled;
+  const showCaptionOnIntro = captionFlags.showCaptionOnIntro;
+  const showCaptionOnClip = captionFlags.showCaptionOnClip;
+  const showHookCaption = captionFlags.hasAnyCaption;
+  const showSubtitles = config.showSubtitles !== false;
+
   const clipDuration = Math.max(15, parseRangeToDuration(config.range));
-  const totalDuration = INTRO_STILL_DURATION_SECONDS + clipDuration;
+  const totalDuration = introDuration + clipDuration;
   const [viewMode, setViewMode] = useState<'thumbnail' | 'timeline'>('thumbnail');
   const [showShortsOverlay, setShowShortsOverlay] = useState<boolean>(true);
   const [previewTime, setPreviewTime] = useState<number>(4.5);
 
+  const lastHandledNonceRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!requestedPhase) return;
+    if (!requestedPhase || lastHandledNonceRef.current === requestedPhase.nonce) return;
+    lastHandledNonceRef.current = requestedPhase.nonce;
     if (requestedPhase.phase === 'thumbnail') {
       setViewMode('thumbnail');
-    } else if (requestedPhase.phase === 'intro') {
+    } else if (requestedPhase.phase === 'intro' && introDelayEnabled) {
       setViewMode('timeline');
-      setPreviewTime(1.2);
+      setPreviewTime(Math.max(0.2, Math.round(introDuration * 0.4 * 10) / 10));
     } else {
       setViewMode('timeline');
-      setPreviewTime((prev) => (prev < INTRO_STILL_DURATION_SECONDS ? 4.5 : prev));
+      setPreviewTime((prev) =>
+        introDelayEnabled
+          ? prev < introDuration
+            ? introDuration + 1.5
+            : prev
+          : Math.min(clipDuration, Math.max(0.5, prev))
+      );
     }
-  }, [requestedPhase]);
+  }, [requestedPhase, introDelayEnabled, introDuration, clipDuration]);
 
   const clampedTime = Math.min(totalDuration, Math.max(0, previewTime));
-  const isIntroPhase = clampedTime < INTRO_STILL_DURATION_SECONDS;
+  const isIntroPhase = introDelayEnabled && clampedTime < introDuration;
   const activePhase =
     viewMode === 'thumbnail' ? 'thumbnail' : isIntroPhase ? 'intro' : 'clip';
+  const isCaptionVisibleNow = isCaptionVisibleAtTime(config, clampedTime);
 
   const cues = useMemo(() => parseSrt(config.srtContent), [config.srtContent]);
   const activeCue = getActiveCueAtRenderTime(
     cues,
     clampedTime,
-    INTRO_STILL_DURATION_SECONDS
+    introDuration,
+    captionFlags.subtitleOffsetSeconds
   );
-
-  const showHookCaption = config.showHookCaption !== false;
-  const permanentHookCaption = Boolean(config.permanentHookCaption);
-  const showSubtitles = config.showSubtitles !== false;
   const hookAsset = allAssets.find((a) => a.id === config.hookImageAssetId);
   const bgAsset = allAssets.find((a) => a.id === config.bgImageAssetId);
   const logoAsset = allAssets.find((a) => a.id === config.logoAssetId);
@@ -216,13 +233,17 @@ export function PhonePreview({
   const thumbnailSrc = introSrc;
 
   const videoScale = Math.min(200, Math.max(50, config.videoScale ?? 100));
+  const videoOffsetX = Math.min(35, Math.max(-35, config.videoOffsetX ?? 0));
   const videoOffsetY = Math.min(35, Math.max(-35, config.videoOffsetY ?? 0));
   const framedVideoStyle: CSSProperties = {
-    left: '50%',
+    left: `${50 + videoOffsetX}%`,
     top: `${50 + videoOffsetY}%`,
     width: `${videoScale}%`,
     transform: 'translate(-50%, -50%)',
   };
+  const bgBrightnessCss = Math.max(0.2, 1 + bgTuning.bgBrightness / 100);
+  const bgSaturationCss = Math.max(0, bgTuning.bgSaturation / 100);
+  const bgBlurCssPx = Math.max(0, Math.round(bgTuning.bgBlurStrength * 0.75));
 
   const rawCaptionText =
     activeCue?.text || cues[0]?.text || 'Subtitle Position Preview';
@@ -251,23 +272,25 @@ export function PhonePreview({
           </button>
           <button
             type="button"
+            disabled={!introDelayEnabled}
             onClick={() => {
+              if (!introDelayEnabled) return;
               setViewMode('timeline');
-              setPreviewTime(1.2);
+              setPreviewTime(Math.max(0.2, Math.round(introDuration * 0.4 * 10) / 10));
             }}
-            className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+            className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
               activePhase === 'intro'
                 ? 'bg-amber-500 text-zinc-950'
                 : 'text-zinc-400 hover:text-zinc-100'
             }`}
           >
-            0–3s Intro
+            {introDelayEnabled ? `0–${introDuration}s Intro` : 'No Delay'}
           </button>
           <button
             type="button"
             onClick={() => {
               setViewMode('timeline');
-              setPreviewTime(4.5);
+              setPreviewTime(introDelayEnabled ? introDuration + 1.5 : 1.5);
             }}
             className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
               activePhase === 'clip'
@@ -275,7 +298,7 @@ export function PhonePreview({
                 : 'text-zinc-400 hover:text-zinc-100'
             }`}
           >
-            3s+ Clip
+            {introDelayEnabled ? `${introDuration}s+ Clip` : '0:00+ Clip'}
           </button>
         </div>
 
@@ -333,17 +356,29 @@ export function PhonePreview({
             style={{ backgroundColor: config.bgColor || '#09090b' }}
           />
         ) : config.bgMode === 'image' && bgAsset?.previewUrl ? (
-          <MediaFallbackImage
-            src={bgAsset.previewUrl}
-            alt="Custom 9:16 background"
-            className="absolute inset-0 h-full w-full object-cover"
-          />
+          <div
+            className="absolute inset-0 overflow-hidden"
+            style={{
+              filter: `brightness(${bgBrightnessCss.toFixed(2)}) saturate(${bgSaturationCss.toFixed(2)})`,
+            }}
+          >
+            <MediaFallbackImage
+              src={bgAsset.previewUrl}
+              alt="Custom 9:16 background"
+              className="h-full w-full object-cover"
+            />
+          </div>
         ) : (
-          <div className="absolute inset-0 overflow-hidden">
+          <div
+            className="absolute inset-0 overflow-hidden"
+            style={{
+              filter: `blur(${bgBlurCssPx}px) brightness(${bgBrightnessCss.toFixed(2)}) saturate(${bgSaturationCss.toFixed(2)})`,
+            }}
+          >
             <MediaFallbackImage
               src={effectiveSourceThumb}
               alt="Blurred video background"
-              className="h-full w-full object-cover scale-110 blur-xl brightness-[0.35]"
+              className="h-full w-full object-cover scale-110"
             />
           </div>
         )}
@@ -438,7 +473,7 @@ export function PhonePreview({
                 </span>
               </div>
             </div>
-            {showHookCaption && config.hookText?.trim() ? (
+            {isCaptionVisibleNow ? (
               <div
                 data-testid="preview-intro-hook"
                 data-alignment={hookStyle.alignment}
@@ -453,24 +488,30 @@ export function PhonePreview({
                     {renderedHookText}
                   </div>
                   <p className="mt-1.5 font-mono text-[10px] text-zinc-300 drop-shadow">
-                    {permanentHookCaption
-                      ? 'Permanent Caption · Stays Full Video'
-                      : 'Still Intro · Tension Riser + Bass Hit'}
+                    {captionFlags.hasCustomCaptionTiming
+                      ? `Caption ${captionFlags.captionStartSeconds}s–${captionFlags.captionEndSeconds ?? 'End'}`
+                      : showCaptionOnClip
+                        ? 'Caption on Intro + Clip'
+                        : captionFlags.introSoundEnabled
+                          ? `Still Intro (${introDuration}s) · Riser + Hit`
+                          : `Still Intro (${introDuration}s) · Muted`}
                   </p>
                 </div>
               </div>
             ) : (
               <div className="absolute inset-x-0 bottom-4 z-20 flex justify-center pointer-events-none">
                 <p className="rounded bg-black/55 px-2 py-0.5 font-mono text-[10px] text-zinc-300">
-                  Still Intro · Caption Off
+                  {showCaptionOnClip || captionFlags.hasCustomCaptionTiming
+                    ? 'Still Intro · Caption Starts on Clip'
+                    : 'Still Intro · Caption Off'}
                 </p>
               </div>
             )}
           </>
         ) : (
           <>
-            {/* Permanent Opening Caption (stays visible during 3s+ clip when enabled) */}
-            {showHookCaption && permanentHookCaption && config.hookText?.trim() ? (
+            {/* Clip Caption (shown when active at the current timeline second) */}
+            {isCaptionVisibleNow ? (
               <div
                 data-testid="preview-permanent-hook"
                 data-alignment={hookStyle.alignment}
@@ -525,10 +566,20 @@ export function PhonePreview({
         {/* Persistent Primary Brand Logo (hidden under Shorts UI overlay in Thumbnail mode) */}
         {logoAsset && !(activePhase === 'thumbnail' && showShortsOverlay) ? (
           <div
-            className={`absolute z-30 pointer-events-none ${logoPositionClass(config.logoPos)}`}
+            data-testid="preview-logo-layer"
+            className={`absolute z-30 pointer-events-none ${
+              config.logoPositionMode === 'custom' ? '' : logoPositionClass(config.logoPos)
+            }`}
             style={{
               width: `${logoWidthPx}px`,
               opacity: config.logoOpacity,
+              ...(config.logoPositionMode === 'custom'
+                ? {
+                    left: `${Math.min(100, Math.max(0, config.logoX ?? 50))}%`,
+                    top: `${Math.min(100, Math.max(0, config.logoY ?? 82))}%`,
+                    transform: 'translate(-50%, -50%)',
+                  }
+                : {}),
             }}
           >
             <MediaFallbackImage
